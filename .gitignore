@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Next.js & Build Outputs
+.next/
+out/
+build/
+dist/
+
+# OS and IDE files
+.DS_Store
+*.pem
+.vscode/
+.idea/
+
+# Binaries and executables
+backend/transcription-hub
+backend/worker/worker
+
+# Environment variables
+.env
+.env*
+!.env.example
+
+# Temporary and Scratch
+scratch/
+*.log

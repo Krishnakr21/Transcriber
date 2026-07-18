@@ -1,0 +1,98 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: transcription_postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: transcription_hub
+    ports:
+      - "5436:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: transcription_redis
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: transcription_backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/transcription_hub?sslmode=disable
+      REDIS_URL: redis://redis:6379
+      TRANSCRIPTION_ENGINE: ${TRANSCRIPTION_ENGINE:-whisper}
+      WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-large-v3}
+      WHISPER_CPU_FALLBACK_MODEL: ${WHISPER_CPU_FALLBACK_MODEL:-small}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      WHISPER_FORCE_COMPUTE_TYPE: ${WHISPER_FORCE_COMPUTE_TYPE:-false}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY}
+      ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      PORT: 8000
+      FREE_JOBS_PER_DAY: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - /tmp/transcription_uploads:/tmp/transcription_uploads
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+    container_name: transcription_worker
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/transcription_hub?sslmode=disable
+      REDIS_URL: redis://redis:6379
+      TRANSCRIPTION_ENGINE: ${TRANSCRIPTION_ENGINE:-whisper}
+      WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-large-v3}
+      WHISPER_CPU_FALLBACK_MODEL: ${WHISPER_CPU_FALLBACK_MODEL:-small}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+      WHISPER_FORCE_COMPUTE_TYPE: ${WHISPER_FORCE_COMPUTE_TYPE:-false}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY}
+      ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - /tmp/transcription_uploads:/tmp/transcription_uploads
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: transcription_frontend
+    ports:
+      - "3008:3000"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+  redis_data:
