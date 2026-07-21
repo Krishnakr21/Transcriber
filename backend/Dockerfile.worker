@@ -1,0 +1,41 @@
+# Build stage
+FROM golang:alpine AS builder
+
+WORKDIR /app
+
+# Install dependencies
+RUN apk add --no-cache git
+
+# Copy go mod files
+COPY go.mod go.sum* ./
+RUN go mod download
+
+# Copy source code
+COPY . .
+
+# Build the worker
+RUN CGO_ENABLED=0 GOOS=linux go build -o worker ./worker
+
+# Runtime stage
+FROM python:3.10-slim
+
+WORKDIR /app
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python packages required for media download and transcription
+RUN pip install --no-cache-dir faster-whisper yt-dlp
+
+# Copy the binary from builder
+COPY --from=builder /app/worker .
+COPY transcription/ ./transcription/
+
+# Create temp directory for uploads
+RUN mkdir -p /tmp/transcription_uploads
+
+# Run the worker
+CMD ["./worker"]
