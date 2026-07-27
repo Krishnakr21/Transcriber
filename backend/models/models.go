@@ -90,3 +90,4 @@ type UsageLimit struct {
 	UsageDate    time.Time `gorm:"not null;index" json:"usage_date"`
 	RequestCount int       `gorm:"default:0" json:"request_count"`
 }
+// Added helper method to serialize transcript segments
