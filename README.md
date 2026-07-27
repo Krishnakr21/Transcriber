@@ -335,3 +335,4 @@ Contributions are welcome! Please follow these steps:
 ## Support
 
 For issues and questions, please open an issue on the repository.
+<!-- Updated environment configuration docs -->
