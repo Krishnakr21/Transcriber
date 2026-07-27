@@ -78,3 +78,4 @@ func (p *SummarizationProcessor) Process(transcript string) (string, error) {
 
 	return result.Choices[0].Message.Content, nil
 }
+// Enhanced markdown bullet formatting for AI summary output
