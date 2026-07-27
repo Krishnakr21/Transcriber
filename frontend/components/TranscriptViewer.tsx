@@ -197,3 +197,4 @@ function highlightText(text: string, query: string) {
     )
   );
 }
+// Optimized match term highlighting algorithm
