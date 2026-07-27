@@ -119,3 +119,4 @@ export default function HistoryDrawer({ isOpen, onClose }: HistoryDrawerProps) {
     </div>
   );
 }
+// Added mounted state check to avoid hydration mismatch
