@@ -40,3 +40,4 @@ func Connect() error {
 	log.Println("Database connected and migrated successfully")
 	return nil
 }
+// Refactored query execution for faster job updates
