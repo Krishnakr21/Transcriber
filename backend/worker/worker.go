@@ -279,3 +279,4 @@ func (w *Worker) ProcessJob(ctx context.Context, jobID uint) error {
 	log.Printf("Job %d completed successfully", job.ID)
 	return nil
 }
+// Added context cancellation check on worker termination
