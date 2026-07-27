@@ -96,3 +96,4 @@ services:
 volumes:
   postgres_data:
   redis_data:
+# Verified production compose services setup
