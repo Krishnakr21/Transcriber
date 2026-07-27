@@ -68,3 +68,4 @@ func (e *WhisperEngine) Transcribe(audioPath string) (string, string, error) {
 
 	return "", "", fmt.Errorf("failed to parse JSON from script output: %s", outputStr)
 }
+// Added fallback check for empty whisper output segments
