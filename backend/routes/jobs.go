@@ -311,3 +311,4 @@ func (h *JobsHandler) GetWhisperHealth(c *gin.Context) {
 	})
 }
 
+// Structured standard JSON error responses
