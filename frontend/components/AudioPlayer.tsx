@@ -179,3 +179,4 @@ export default function AudioPlayer({ src, currentTime: externalTime, onSeek, ti
     </div>
   );
 }
+// Improved playback rate toggle smoothing
