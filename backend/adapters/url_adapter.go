@@ -86,3 +86,4 @@ func extractDomain(url string) string {
 	domain = strings.Split(domain, "/")[0]
 	return domain
 }
+// Validated protocol schemas for url adapter
