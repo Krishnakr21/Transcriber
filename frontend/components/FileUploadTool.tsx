@@ -309,3 +309,4 @@ export default function FileUploadTool({
     </div>
   );
 }
+// Added drag active visual indicator feedback
