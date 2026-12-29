@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"time"
+	"unicode"
 
 	"transcription-hub/adapters"
 	"transcription-hub/apperr"
@@ -63,6 +65,9 @@ type jobResponse struct {
 	CreatedAt    time.Time           `json:"created_at"`
 	CompletedAt  *time.Time          `json:"completed_at,omitempty"`
 	Transcript   *transcriptResponse `json:"transcript,omitempty"`
+	AudioReady   bool                `json:"audio_ready,omitempty"`
+	// PartialMinutes says that only the first minutes of a long recording were used.
+	PartialMinutes int `json:"partial_minutes,omitempty"`
 }
 
 type transcriptResponse struct {
@@ -85,6 +90,11 @@ func (h *JobsHandler) CreateURLJob(c *gin.Context) {
 	link, err := adapters.ParseLink(req.URL, req.ToolSlug)
 	if err != nil {
 		fail(c, http.StatusBadRequest, err)
+		return
+	}
+	// YouTube's rules, and the rules of ad networks, do not allow this.
+	if req.Options.Audio && link.Platform == adapters.PlatformYouTube {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Audio download isn't available for YouTube."})
 		return
 	}
 	if err := limits.Take(c, h.redisClient, limits.Lookups(), c.ClientIP()); err != nil {
@@ -111,6 +121,7 @@ func (h *JobsHandler) CreateUploadJob(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Please choose a file."})
 		return
 	}
+	req.Options.Audio = false // only for links: the visitor already has the file
 	path, err := h.uploadAdapter.Save(file)
 	if err != nil {
 		fail(c, http.StatusBadRequest, err)
@@ -146,19 +157,66 @@ func (h *JobsHandler) enqueue(c *gin.Context, job models.Job) bool {
 	return true
 }
 
-func (h *JobsHandler) GetJob(c *gin.Context) {
+// findJob loads the job in the address, or answers with an error.
+func findJob(c *gin.Context) (*models.Job, bool) {
 	id := c.Param("job_id")
 	if !publicID.MatchString(id) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})
-		return
+		return nil, false
 	}
 	var job models.Job
 	if err := database.DB.Preload("Transcript").Where("public_id = ?", id).First(&job).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})
-			return
+			return nil, false
 		}
 		fail(c, http.StatusInternalServerError, err)
+		return nil, false
+	}
+	return &job, true
+}
+
+// GetAudio sends the MP3 of an audio job, to play or (with ?download=1) to save.
+func (h *JobsHandler) GetAudio(c *gin.Context) {
+	job, ok := findJob(c)
+	if !ok {
+		return
+	}
+	path := adapters.MP3Path(job.PublicID)
+	if job.Status != models.JobStatusCompleted || !fileExists(path) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})
+		return
+	}
+	if c.Query("download") == "" {
+		c.File(path)
+		return
+	}
+	c.FileAttachment(path, fileName(job.Title)+".mp3")
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// fileName keeps the letters and numbers of every language.
+func fileName(title string) string {
+	words := strings.FieldsFunc(title, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
+	})
+	name := []rune(strings.Join(words, "-"))
+	if len(name) > 60 {
+		name = name[:60]
+	}
+	if len(name) == 0 {
+		return "audio"
+	}
+	return string(name)
+}
+
+func (h *JobsHandler) GetJob(c *gin.Context) {
+	job, ok := findJob(c)
+	if !ok {
 		return
 	}
 
@@ -169,6 +227,9 @@ func (h *JobsHandler) GetJob(c *gin.Context) {
 		ErrorMessage: job.ErrorMessage,
 		CreatedAt:    job.CreatedAt,
 		CompletedAt:  job.CompletedAt,
+		AudioReady:   job.Options.Audio && job.Status == models.JobStatusCompleted && fileExists(adapters.MP3Path(job.PublicID)),
+
+		PartialMinutes: job.PartialMinutes,
 	}
 	if t := job.Transcript; t != nil {
 		response.Transcript = &transcriptResponse{
@@ -189,6 +250,7 @@ type aiTransformRequest struct {
 	Text          string `json:"text" binding:"required"`
 	TransformType string `json:"transform_type" binding:"required"`
 	TargetLang    string `json:"target_lang"`
+	Instruction   string `json:"instruction" binding:"max=1000"` // the question, or the visitor's own prompt
 }
 
 func (h *JobsHandler) TransformTranscript(c *gin.Context) {
@@ -207,7 +269,9 @@ func (h *JobsHandler) TransformTranscript(c *gin.Context) {
 		fail(c, http.StatusTooManyRequests, err)
 		return
 	}
-	result, err := processors.Transform(c.Request.Context(), req.Text, req.TransformType, req.TargetLang)
+	result, err := processors.Transform(c.Request.Context(), processors.Action{
+		Type: req.TransformType, Text: req.Text, TargetLang: req.TargetLang, Instruction: req.Instruction,
+	})
 	if err != nil {
 		fail(c, http.StatusBadGateway, err)
 		return

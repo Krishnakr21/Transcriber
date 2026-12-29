@@ -14,10 +14,9 @@ import (
 	"transcription-hub/apperr"
 )
 
-const (
-	MaxUploadBytes = 25 << 20
-	tempDir        = "/tmp/transcription_uploads"
-)
+const MaxUploadBytes = 25 << 20
+
+var tempDir = "/tmp/transcription_uploads" // a variable so that tests can use their own folder
 
 // Go's type detection does not know many real audio files (Ogg voice notes, M4A,
 // AAC, MP3 without tags), so the file name decides what is accepted, detection only

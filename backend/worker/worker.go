@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +32,8 @@ const (
 	jobTimeout      = 30 * time.Minute
 	genericErrorMsg = "Something went wrong while making the transcript. Please try again."
 )
+
+var languageCode = regexp.MustCompile(`^[a-z]{2}$`)
 
 type Worker struct {
 	redisClient *redis.Client
@@ -69,6 +73,7 @@ func (w *Worker) Start(ctx context.Context) error {
 		count = 3
 	}
 	log.Printf("Worker ready, running up to %d jobs at once", count)
+	go cleanUp(ctx)
 	var wg sync.WaitGroup
 	for i := 0; i < count; i++ {
 		wg.Add(1)
@@ -80,6 +85,16 @@ func (w *Worker) Start(ctx context.Context) error {
 	wg.Wait()
 	log.Println("Worker stopped")
 	return nil
+}
+
+func cleanUp(ctx context.Context) {
+	for ctx.Err() == nil {
+		adapters.CleanTemp(time.Now())
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Minute):
+		}
+	}
 }
 
 func (w *Worker) loop(ctx context.Context) {
@@ -131,7 +146,7 @@ func (w *Worker) handle(ctx context.Context, msg routes.JobMessage) {
 }
 
 func saveProgress(job *models.Job) error {
-	return database.DB.Model(job).Select("Status", "Title", "ErrorMessage", "CompletedAt").Updates(job).Error
+	return database.DB.Model(job).Select("Status", "Title", "ErrorMessage", "CompletedAt", "PartialMinutes").Updates(job).Error
 }
 
 func (w *Worker) process(ctx context.Context, job *models.Job, client string) error {
@@ -140,6 +155,9 @@ func (w *Worker) process(ctx context.Context, job *models.Job, client string) er
 		return err
 	}
 
+	if job.Options.Audio {
+		return w.saveAudio(ctx, job)
+	}
 	result, err := w.transcribe(ctx, job, client)
 	if err != nil {
 		return err
@@ -181,6 +199,32 @@ func (w *Worker) process(ctx context.Context, job *models.Job, client string) er
 	return database.DB.Create(&transcript).Error
 }
 
+// saveAudio keeps the sound of a video as an MP3 for the visitor to download.
+func (w *Worker) saveAudio(ctx context.Context, job *models.Job) error {
+	link, err := adapters.ParseLink(job.SourceRef, job.ToolSlug)
+	if err != nil {
+		return err
+	}
+	info, err := w.urlAdapter.Info(ctx, link)
+	if err != nil {
+		return err
+	}
+	job.Title = info.Title
+	path, err := w.urlAdapter.Download(ctx, link, true)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(path)
+	audio, err := adapters.MakeMP3(ctx, path, job.PublicID)
+	if err != nil {
+		return err
+	}
+	if audio.Partial {
+		job.PartialMinutes = int(audio.Minutes)
+	}
+	return nil
+}
+
 // useAI counts the action towards the daily AI limit before running it.
 func (w *Worker) useAI(ctx context.Context, client string, action func() (string, error)) (string, error) {
 	if err := limits.Take(ctx, w.redisClient, limits.AIActions(), client); err != nil {
@@ -212,13 +256,10 @@ func (w *Worker) transcribe(ctx context.Context, job *models.Job, client string)
 			}
 		}
 
-		if err := adapters.CheckLength(info.Duration); err != nil {
-			return transcription.Result{}, err
-		}
 		if err := limits.Take(ctx, w.redisClient, limits.Transcriptions(), client); err != nil {
 			return transcription.Result{}, err
 		}
-		if path, err = w.urlAdapter.Download(ctx, link); err != nil {
+		if path, err = w.urlAdapter.Download(ctx, link, false); err != nil {
 			return transcription.Result{}, err
 		}
 	}
@@ -228,8 +269,18 @@ func (w *Worker) transcribe(ctx context.Context, job *models.Job, client string)
 	if err != nil {
 		return transcription.Result{}, err
 	}
-	defer os.Remove(audio)
-	return w.engine.Transcribe(ctx, audio, transcription.Options{Diarize: job.Options.Diarize})
+	defer os.Remove(audio.Path)
+	if err := limits.TakeMany(ctx, w.redisClient, limits.Minutes(), client, int64(math.Ceil(audio.Minutes))); err != nil {
+		return transcription.Result{}, err
+	}
+	if audio.Partial {
+		job.PartialMinutes = int(audio.Minutes)
+	}
+	language := job.Options.Language
+	if !languageCode.MatchString(language) {
+		language = ""
+	}
+	return w.engine.Transcribe(ctx, audio.Path, transcription.Options{Diarize: job.Options.Diarize, Language: language})
 }
 
 func hasHindi(text string) bool {

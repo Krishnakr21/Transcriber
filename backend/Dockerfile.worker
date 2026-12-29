@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python packages required for media download and transcription
-RUN pip install --no-cache-dir faster-whisper yt-dlp
+RUN pip install --no-cache-dir faster-whisper "yt-dlp[default,curl-cffi]"
 
 # Copy the binary from builder
 COPY --from=builder /worker-bin ./worker

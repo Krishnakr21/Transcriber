@@ -98,8 +98,9 @@ func (a *URLAdapter) Captions(ctx context.Context, info *VideoInfo) (models.Segm
 	return segments, language, err
 }
 
-// Download saves the video's sound and returns the file path.
-func (a *URLAdapter) Download(ctx context.Context, link Link) (string, error) {
+// Download saves the video's sound and returns the file path. Speech needs only a
+// small file; a visitor who saves the sound gets the best one.
+func (a *URLAdapter) Download(ctx context.Context, link Link, best bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 
@@ -107,7 +108,11 @@ func (a *URLAdapter) Download(ctx context.Context, link Link) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = runYtDlp(ctx, "-f", "bestaudio/best", "--max-filesize", "500M", "-o", base+".%(ext)s", "--", link.URL)
+	format := "ba[abr<=70]/ba/b"
+	if best {
+		format = "ba/b"
+	}
+	_, err = runYtDlp(ctx, "-f", format, "--max-filesize", "500M", "-o", base+".%(ext)s", "--", link.URL)
 	files, _ := filepath.Glob(base + ".*")
 	if err != nil || len(files) != 1 {
 		for _, f := range files {
@@ -238,11 +243,11 @@ func linkError(ctx context.Context, err error) error {
 	switch {
 	case ctx.Err() != nil:
 		return apperr.Wrap("This video took too long to load. Please try again.", err)
-	case has("not a bot", "too many requests", "http error 429"):
+	case has("not a bot", "too many requests", "http error 429", "ip address is blocked"):
 		return apperr.Wrap("The video site is limiting us right now. Please try again in a few minutes.", err)
-	case has("private", "login", "log in", "sign in", "empty media response", "members-only"):
+	case has("private", "login", "log in", "sign in", "empty media response", "members-only", "protected"):
 		return apperr.Wrap("This video is private or needs a login. Only public videos work.", err)
-	case has("unavailable", "not available", "removed", "http error 404"):
+	case has("unavailable", "not available", "removed", "http error 404", "no video could be found"):
 		return apperr.Wrap("This video isn't available. Please check the link.", err)
 	}
 	return apperr.Wrap("We couldn't open this link. Please check that the video is public.", err)

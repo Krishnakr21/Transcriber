@@ -40,26 +40,30 @@ type User struct {
 }
 
 type Job struct {
-	ID           uint        `gorm:"primaryKey" json:"id"`
-	PublicID     string      `gorm:"size:32;uniqueIndex" json:"public_id"` // random, so nobody can guess another visitor's job
-	UserID       *uint       `gorm:"index" json:"user_id,omitempty"`
-	User         *User       `gorm:"foreignKey:UserID" json:"user,omitempty"`
-	SourceType   SourceType  `gorm:"not null" json:"source_type"`
-	SourceRef    string      `gorm:"not null" json:"source_ref"`
-	ToolSlug     string      `gorm:"not null;index" json:"tool_slug"`
-	Title        string      `json:"title,omitempty"`
-	Status       JobStatus   `gorm:"default:pending;index" json:"status"`
-	ErrorMessage string      `json:"error_message,omitempty"`
-	Options      JobOptions  `gorm:"type:jsonb" json:"options"`
-	CreatedAt    time.Time   `json:"created_at"`
-	CompletedAt  *time.Time  `json:"completed_at,omitempty"`
-	Transcript   *Transcript `gorm:"foreignKey:JobID" json:"transcript,omitempty"`
+	ID           uint       `gorm:"primaryKey" json:"id"`
+	PublicID     string     `gorm:"size:32;uniqueIndex" json:"public_id"` // random, so nobody can guess another visitor's job
+	UserID       *uint      `gorm:"index" json:"user_id,omitempty"`
+	User         *User      `gorm:"foreignKey:UserID" json:"user,omitempty"`
+	SourceType   SourceType `gorm:"not null" json:"source_type"`
+	SourceRef    string     `gorm:"not null" json:"source_ref"`
+	ToolSlug     string     `gorm:"not null;index" json:"tool_slug"`
+	Title        string     `json:"title,omitempty"`
+	Status       JobStatus  `gorm:"default:pending;index" json:"status"`
+	ErrorMessage string     `json:"error_message,omitempty"`
+	// PartialMinutes is set when only the first minutes of a long recording were used.
+	PartialMinutes int         `json:"partial_minutes,omitempty"`
+	Options        JobOptions  `gorm:"type:jsonb" json:"options"`
+	CreatedAt      time.Time   `json:"created_at"`
+	CompletedAt    *time.Time  `json:"completed_at,omitempty"`
+	Transcript     *Transcript `gorm:"foreignKey:JobID" json:"transcript,omitempty"`
 }
 
 type JobOptions struct {
 	Diarize     bool   `json:"diarize"`
 	TranslateTo string `json:"translate_to"`
 	Summarize   bool   `json:"summarize"`
+	Language    string `json:"language,omitempty"` // spoken language, such as "hi"; empty means find it
+	Audio       bool   `json:"audio,omitempty"`    // save the sound as MP3 instead of writing the text
 }
 
 func (j *JobOptions) Scan(value interface{}) error {

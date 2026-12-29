@@ -7,7 +7,8 @@ import (
 )
 
 type Options struct {
-	Diarize bool // tell the speakers apart, where the service can
+	Diarize  bool   // tell the speakers apart, where the service can
+	Language string // spoken language, such as "hi"; empty means find it
 }
 
 type Result struct {

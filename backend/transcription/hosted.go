@@ -103,12 +103,17 @@ func transcribeAssemblyAI(ctx context.Context, key, audioPath string, opts Optio
 		return Result{}, fmt.Errorf("upload: %w", err)
 	}
 
-	body, err := json.Marshal(map[string]interface{}{
-		"audio_url":          upload.URL,
-		"speech_models":      []string{"assemblyai-stt-3-7"},
-		"language_detection": true,
-		"speaker_labels":     opts.Diarize,
-	})
+	request := map[string]interface{}{
+		"audio_url":      upload.URL,
+		"speech_models":  []string{"assemblyai-stt-3-7"},
+		"speaker_labels": opts.Diarize,
+	}
+	if opts.Language != "" {
+		request["language_code"] = opts.Language
+	} else {
+		request["language_detection"] = true
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return Result{}, err
 	}
@@ -170,6 +175,9 @@ func transcribeDeepgram(ctx context.Context, key, audioPath string, opts Options
 		return Result{}, err
 	}
 	query := url.Values{"model": {"nova-3"}, "language": {"multi"}, "smart_format": {"true"}, "utterances": {"true"}}
+	if opts.Language != "" {
+		query.Set("language", opts.Language)
+	}
 	if opts.Diarize {
 		query.Set("diarize", "true")
 	}
@@ -218,7 +226,7 @@ func transcribeDeepgram(ctx context.Context, key, audioPath string, opts Options
 }
 
 // transcribeOpenAI is the last choice: its current model returns no times.
-func transcribeOpenAI(ctx context.Context, key, audioPath string, _ Options) (Result, error) {
+func transcribeOpenAI(ctx context.Context, key, audioPath string, opts Options) (Result, error) {
 	file, err := os.Open(audioPath)
 	if err != nil {
 		return Result{}, err
@@ -229,6 +237,11 @@ func transcribeOpenAI(ctx context.Context, key, audioPath string, _ Options) (Re
 	form := multipart.NewWriter(&body)
 	if err := form.WriteField("model", "gpt-transcribe"); err != nil {
 		return Result{}, err
+	}
+	if opts.Language != "" {
+		if err := form.WriteField("language", opts.Language); err != nil {
+			return Result{}, err
+		}
 	}
 	part, err := form.CreateFormFile("file", filepath.Base(audioPath))
 	if err != nil {

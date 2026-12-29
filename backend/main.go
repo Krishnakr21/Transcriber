@@ -42,6 +42,7 @@ func main() {
 	api.POST("/jobs/url", jobsHandler.CreateURLJob)
 	api.POST("/jobs/upload", jobsHandler.CreateUploadJob)
 	api.GET("/jobs/:job_id", jobsHandler.GetJob)
+	api.GET("/jobs/:job_id/audio", jobsHandler.GetAudio)
 	api.POST("/ai/transform", jobsHandler.TransformTranscript)
 	api.GET("/health", jobsHandler.Health)
 
