@@ -18,20 +18,17 @@ export interface ToolConfig {
     translate_to?: string;
   };
   acceptedSources?: string[];
-  acceptedFormats?: string[];
-  themeColor: string; // Gradient Tailwind class
-  accentColor: string; // Text/Border/Bg Tailwind color
   instructions: string[];
   faqs: ToolFAQ[];
 }
 
 export const CATEGORIES = [
-  'Convert & Transcribe',
-  'Transcribe Meetings',
-  'Education',
   'YouTube',
   'Instagram',
   'Messaging',
+  'Convert & Transcribe',
+  'Transcribe Meetings',
+  'Education',
 ] as const;
 
 export const TOOLS: ToolConfig[] = [
@@ -46,9 +43,6 @@ export const TOOLS: ToolConfig[] = [
     category: 'Messaging',
     inputType: 'upload',
     defaultOptions: { diarize: false, summarize: false },
-    acceptedFormats: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/x-m4a', 'audio/aac'],
-    themeColor: 'from-emerald-500 to-teal-500',
-    accentColor: 'emerald',
     instructions: [
       'Export the voice note from WhatsApp (tap & hold, select Share/Save).',
       'Upload the audio file here using the drag & drop zone.',
@@ -61,7 +55,7 @@ export const TOOLS: ToolConfig[] = [
       },
       {
         question: 'Is my WhatsApp voice message private?',
-        answer: 'Yes! Your audio is processed securely in memory and deleted immediately after transcription is completed.',
+        answer: 'Your audio file is deleted from our server as soon as the transcript is made. A speech-to-text service processes it for us. See our Privacy page for details.',
       },
     ],
   },
@@ -75,12 +69,9 @@ export const TOOLS: ToolConfig[] = [
     category: 'Messaging',
     inputType: 'upload',
     defaultOptions: { diarize: false, summarize: false },
-    acceptedFormats: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/x-m4a'],
-    themeColor: 'from-cyan-500 to-blue-500',
-    accentColor: 'cyan',
     instructions: [
       'Save the Telegram voice message to your device files.',
-      'Upload the file into SpeakApp AI.',
+      'Upload the file here.',
       'Read and copy your finished transcript.',
     ],
     faqs: [
@@ -93,20 +84,17 @@ export const TOOLS: ToolConfig[] = [
   {
     slug: 'translate-voice-message',
     name: 'Translate Voice Message',
-    description: 'Upload any speech or voice note and translate it into 50+ languages.',
+    description: 'Upload any speech or voice note and translate it into another language.',
     seoTitle: 'Voice Message Translator | Transcribe & Translate Audio',
-    metaDescription: 'Transcribe audio and translate voice messages to English, Spanish, French, German, Hindi, and 50+ languages.',
+    metaDescription: 'Transcribe audio and translate voice messages to English, Hindi, Spanish, French, German and more.',
     icon: '🌍',
     category: 'Messaging',
     inputType: 'upload',
-    defaultOptions: { diarize: false, summarize: false, translate_to: 'es' },
-    acceptedFormats: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/x-m4a'],
-    themeColor: 'from-teal-500 to-emerald-600',
-    accentColor: 'teal',
+    defaultOptions: { diarize: false, summarize: false, translate_to: 'English' },
     instructions: [
       'Upload any voice recording in any language.',
       'Select your target translation language.',
-      'Get original transcript and translated text side-by-side.',
+      'Get the original transcript and the translation.',
     ],
     faqs: [
       {
@@ -122,18 +110,16 @@ export const TOOLS: ToolConfig[] = [
     name: 'Instagram Reel to Text',
     description: 'Paste any Instagram Reel URL and receive a clean transcript.',
     seoTitle: 'Instagram Reel to Text Converter | Transcribe Reels Online',
-    metaDescription: 'Extract captions and transcribe any public Instagram Reel URL to text. Includes AI summary and action items.',
+    metaDescription: 'Turn any public Instagram Reel into text. Paste the link, get the transcript with times, and download it as text or subtitles.',
     icon: '📱',
     category: 'Instagram',
     inputType: 'url',
     defaultOptions: { diarize: false, summarize: true },
     acceptedSources: ['instagram.com'],
-    themeColor: 'from-emerald-400 via-teal-500 to-cyan-500',
-    accentColor: 'emerald',
     instructions: [
       'Open Instagram and copy the link to any public Reel.',
-      'Paste the URL in the box above and click Transcribe.',
-      'View transcript, generate blog posts, or export to PDF.',
+      'Paste the link in the box above and press Get Transcript.',
+      'Copy the text, or download it as TXT, Word, PDF or subtitles.',
     ],
     faqs: [
       {
@@ -153,8 +139,6 @@ export const TOOLS: ToolConfig[] = [
     inputType: 'url',
     defaultOptions: { diarize: false, summarize: true },
     acceptedSources: ['instagram.com'],
-    themeColor: 'from-teal-400 to-cyan-600',
-    accentColor: 'teal',
     instructions: [
       'Copy the link of the Instagram video post.',
       'Paste the link into the URL input field.',
@@ -163,32 +147,7 @@ export const TOOLS: ToolConfig[] = [
     faqs: [
       {
         question: 'Can I download the transcript as a PDF or Word file?',
-        answer: 'Yes, you can export your transcript as PDF, DOCX, TXT, or Markdown.',
-      },
-    ],
-  },
-  {
-    slug: 'instagram-audio-download',
-    name: 'Instagram Audio Extractor',
-    description: 'Extract and download high-quality audio from any public Instagram video.',
-    seoTitle: 'Instagram Audio Extractor & Transcriber | MP3 Converter',
-    metaDescription: 'Extract MP3 audio track from any public Instagram video or Reel and get an instant text transcript.',
-    icon: '🎵',
-    category: 'Instagram',
-    inputType: 'url',
-    defaultOptions: { diarize: false, summarize: false },
-    acceptedSources: ['instagram.com'],
-    themeColor: 'from-cyan-500 to-emerald-500',
-    accentColor: 'cyan',
-    instructions: [
-      'Paste any public Instagram Reel or Video URL.',
-      'Click Extract & Transcribe.',
-      'Download extracted audio or copy the text transcript.',
-    ],
-    faqs: [
-      {
-        question: 'What audio format is extracted?',
-        answer: 'Audio is extracted in high-fidelity MP3 format for maximum compatibility.',
+        answer: 'Yes. You can download it as PDF, Word, TXT, Markdown, or as SRT and VTT subtitles.',
       },
     ],
   },
@@ -196,26 +155,36 @@ export const TOOLS: ToolConfig[] = [
   // --- YouTube ---
   {
     slug: 'youtube-transcript',
-    name: 'YouTube Video Transcript',
-    description: 'Convert YouTube video speech into clean, timestamped text transcripts.',
+    name: 'YouTube Transcript Generator',
+    description: 'Paste a YouTube link and get the full transcript with times. Free, with no sign-up.',
     seoTitle: 'Free YouTube Transcript Generator | Transcribe YouTube Videos',
-    metaDescription: 'Paste any YouTube URL to generate text transcripts with timestamps, AI summaries, bullet points, and social posts.',
+    metaDescription: 'Get the transcript of any public YouTube video for free. Copy it, search it, or download it as TXT, Word, PDF, SRT or VTT. No sign-up.',
     icon: '▶️',
     category: 'YouTube',
     inputType: 'url',
-    defaultOptions: { diarize: false, summarize: true },
+    defaultOptions: { diarize: false, summarize: false },
     acceptedSources: ['youtube.com', 'youtu.be'],
-    themeColor: 'from-emerald-500 to-green-600',
-    accentColor: 'emerald',
     instructions: [
       'Copy the YouTube video link from your browser or app.',
-      'Paste the URL above and hit Start.',
-      'Browse timestamps, search keywords, and export notes.',
+      'Paste it above and press Get Transcript.',
+      'Click a time to play that part, search the text, or download it.',
     ],
     faqs: [
       {
         question: 'Does this work on long YouTube videos?',
-        answer: 'Yes! It handles videos of all lengths, from short Shorts to multi-hour lectures.',
+        answer: 'Yes. If the video has captions, any length works, from Shorts to lectures of several hours. If it has no captions, our AI can listen to videos of up to 60 minutes.',
+      },
+      {
+        question: 'Can I download subtitles?',
+        answer: 'Yes. You can download the transcript as an SRT or VTT subtitle file, or as TXT, Word, PDF or Markdown.',
+      },
+      {
+        question: 'Which languages work?',
+        answer: 'You get the transcript in the language spoken in the video, including Hindi, English, Spanish and many more.',
+      },
+      {
+        question: 'Is it free?',
+        answer: 'Yes, with a fair daily limit. You do not need an account.',
       },
     ],
   },
@@ -231,9 +200,6 @@ export const TOOLS: ToolConfig[] = [
     category: 'Transcribe Meetings',
     inputType: 'upload',
     defaultOptions: { diarize: true, summarize: true },
-    acceptedFormats: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/x-m4a'],
-    themeColor: 'from-teal-500 to-cyan-500',
-    accentColor: 'teal',
     instructions: [
       'Record your voice memo on iPhone or Android.',
       'Upload the .m4a or .mp3 file directly.',
@@ -242,7 +208,7 @@ export const TOOLS: ToolConfig[] = [
     faqs: [
       {
         question: 'How does speaker detection work?',
-        answer: 'Our AI analyzes voice characteristics to identify Speaker 1, Speaker 2, etc., throughout the recording.',
+        answer: 'The AI compares the voices and marks them as Speaker A, Speaker B and so on. It does not know their names.',
       },
     ],
   },
@@ -256,9 +222,6 @@ export const TOOLS: ToolConfig[] = [
     category: 'Transcribe Meetings',
     inputType: 'upload',
     defaultOptions: { diarize: true, summarize: true },
-    acceptedFormats: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/x-m4a', 'video/mp4', 'video/webm'],
-    themeColor: 'from-emerald-600 to-teal-700',
-    accentColor: 'emerald',
     instructions: [
       'Download your Zoom, Teams, or Google Meet recording file.',
       'Upload the audio or video file into the tool.',
@@ -276,23 +239,20 @@ export const TOOLS: ToolConfig[] = [
     name: 'Speaker Labels Transcriber',
     description: 'Identify every speaker automatically in multi-person interviews and meetings.',
     seoTitle: 'Multi-Speaker Diarization & Transcription Tool',
-    metaDescription: 'Automatic speaker identification for interviews and podcasts. Separates Speaker 1, Speaker 2 with exact timestamps.',
+    metaDescription: 'Automatic speaker identification for interviews and podcasts. Separates Speaker A and Speaker B, with times.',
     icon: '🏷️',
     category: 'Transcribe Meetings',
     inputType: 'upload',
     defaultOptions: { diarize: true, summarize: true },
-    acceptedFormats: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/x-m4a'],
-    themeColor: 'from-cyan-600 to-teal-500',
-    accentColor: 'cyan',
     instructions: [
       'Upload any multi-person audio file.',
-      'Speaker Diarization is enabled by default.',
+      'Speaker labels are already turned on.',
       'View speaker turn-taking and timestamped segments.',
     ],
     faqs: [
       {
         question: 'How many speakers can it detect?',
-        answer: 'The diarization engine can accurately differentiate between up to 10 distinct speakers in one recording.',
+        answer: 'It works best with a small group of people who do not talk at the same time.',
       },
     ],
   },
@@ -308,12 +268,10 @@ export const TOOLS: ToolConfig[] = [
     category: 'Education',
     inputType: 'record',
     defaultOptions: { diarize: false, summarize: true },
-    themeColor: 'from-emerald-500 to-cyan-500',
-    accentColor: 'emerald',
     instructions: [
-      'Click Start Recording to capture lecture speech live from your browser.',
-      'Click Stop and Transcribe when the lecture finishes.',
-      'Generate revision flashcards, key points, and export PDF study notes.',
+      'Tap the microphone to record in your browser.',
+      'Tap stop at the end, then press Get Transcript.',
+      'Make flashcards, a quiz or a summary from it.',
     ],
     faqs: [
       {
@@ -334,18 +292,15 @@ export const TOOLS: ToolConfig[] = [
     category: 'Convert & Transcribe',
     inputType: 'upload',
     defaultOptions: { diarize: false, summarize: false },
-    acceptedFormats: ['audio/mpeg'],
-    themeColor: 'from-teal-500 to-emerald-500',
-    accentColor: 'teal',
     instructions: [
-      'Select or drag and drop your .mp3 audio file.',
-      'Click Upload & Transcribe.',
-      'Copy output or export to Word/PDF.',
+      'Choose your .mp3 file.',
+      'Press Get Transcript.',
+      'Copy the text or download it.',
     ],
     faqs: [
       {
         question: 'What is the maximum MP3 file size?',
-        answer: 'The free tier supports up to 25MB per file.',
+        answer: 'Up to 25 MB and 60 minutes per file.',
       },
     ],
   },
@@ -359,9 +314,6 @@ export const TOOLS: ToolConfig[] = [
     category: 'Convert & Transcribe',
     inputType: 'upload',
     defaultOptions: { diarize: true, summarize: true },
-    acceptedFormats: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/x-m4a', 'video/mp4', 'video/quicktime', 'video/x-msvideo', 'video/webm', 'video/x-matroska'],
-    themeColor: 'from-cyan-500 to-teal-600',
-    accentColor: 'cyan',
     instructions: [
       'Upload your video file (MP4, MOV, AVI, WEBM).',
       'The engine automatically extracts the audio track and transcribes speech.',
@@ -370,7 +322,7 @@ export const TOOLS: ToolConfig[] = [
     faqs: [
       {
         question: 'Does video resolution affect speed?',
-        answer: 'No, because only the audio track is processed, keeping transcription ultra-fast.',
+        answer: 'No. We only use the sound of the video.',
       },
     ],
   },
@@ -384,18 +336,15 @@ export const TOOLS: ToolConfig[] = [
     category: 'Convert & Transcribe',
     inputType: 'upload',
     defaultOptions: { diarize: false, summarize: false },
-    acceptedFormats: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/x-m4a'],
-    themeColor: 'from-emerald-400 to-cyan-500',
-    accentColor: 'emerald',
     instructions: [
       'Select any speech recording from your device.',
-      'Click Upload & Transcribe.',
+      'Press Get Transcript.',
       'Refine grammar, change tone, or translate text.',
     ],
     faqs: [
       {
         question: 'Does it support accented English and regional accents?',
-        answer: 'Yes! Our advanced AI models are trained on diverse global accents for maximum accuracy.',
+        answer: 'Yes. Clear speech with little background noise gives the best result.',
       },
     ],
   },
@@ -409,12 +358,9 @@ export const TOOLS: ToolConfig[] = [
     category: 'Convert & Transcribe',
     inputType: 'upload',
     defaultOptions: { diarize: false, summarize: false },
-    acceptedFormats: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg', 'audio/x-m4a', 'audio/aac'],
-    themeColor: 'from-teal-400 to-emerald-600',
-    accentColor: 'teal',
     instructions: [
       'Upload your audio file in any supported format.',
-      'Wait for real-time AI processing.',
+      'Wait while the AI listens to it.',
       'Export finished text as PDF, Word, or Markdown.',
     ],
     faqs: [
@@ -426,10 +372,25 @@ export const TOOLS: ToolConfig[] = [
   },
 ];
 
-// Backwards compatibility mappings for older routes
+// Used by the box on the home page. It accepts every kind of link.
+export const HOME_TOOL: ToolConfig = {
+  slug: 'home',
+  name: 'Transcript',
+  description: '',
+  seoTitle: '',
+  metaDescription: '',
+  icon: '',
+  category: '',
+  inputType: 'url',
+  defaultOptions: {},
+  instructions: [],
+  faqs: [],
+};
+
+// Old addresses, sent on to the page that replaced them
 export const COMPAT_MAPPINGS: Record<string, string> = {
   'instagram-reel': 'instagram-reel-to-text',
+  'instagram-audio-download': 'instagram-reel-to-text',
   'whatsapp-voice': 'whatsapp-voice-to-text',
-  'record-lecture': 'record-lecture',
   'transcribe-youtube-video': 'youtube-transcript',
 };

@@ -1,0 +1,5 @@
+.env
+.env.*
+transcription-hub
+worker/worker
+.DS_Store

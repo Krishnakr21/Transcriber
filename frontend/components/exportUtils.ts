@@ -1,169 +1,111 @@
+import { SITE_NAME } from '../lib/site';
+import type { Segment, Transcript } from '../lib/api';
+
 export interface ExportData {
   title: string;
-  transcript: string;
-  diarizedText?: string;
-  summary?: string;
-  aiResults?: Record<string, string>;
-  createdAt?: string;
+  transcript: Transcript;
 }
 
-export function exportToTXT(data: ExportData) {
-  let content = `${data.title.toUpperCase()}\nDate: ${data.createdAt || new Date().toLocaleString()}\n`;
-  content += `${'='.repeat(50)}\n\n`;
-
-  if (data.summary) {
-    content += `SUMMARY:\n${data.summary}\n\n${'-'.repeat(50)}\n\n`;
-  }
-
-  if (data.diarizedText) {
-    content += `SPEAKER TRANSCRIPT:\n${data.diarizedText}\n\n${'-'.repeat(50)}\n\n`;
-  } else {
-    content += `TRANSCRIPT:\n${data.transcript}\n\n${'-'.repeat(50)}\n\n`;
-  }
-
-  if (data.aiResults && Object.keys(data.aiResults).length > 0) {
-    content += `AI ENHANCEMENTS & ANALYSIS:\n`;
-    for (const [key, value] of Object.entries(data.aiResults)) {
-      content += `\n--- ${key.toUpperCase()} ---\n${value}\n`;
-    }
-  }
-
-  downloadBlob(new Blob([content], { type: 'text/plain;charset=utf-8' }), `${slugify(data.title)}.txt`);
+export function formatTime(seconds: number): string {
+  const s = Math.floor(seconds);
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
-export function exportToMarkdown(data: ExportData) {
-  let md = `# ${data.title}\n\n**Generated on:** ${data.createdAt || new Date().toLocaleString()}\n\n---\n\n`;
-
-  if (data.summary) {
-    md += `## 📌 Summary\n\n${data.summary}\n\n---\n\n`;
-  }
-
-  md += `## 📝 Full Transcript\n\n${data.diarizedText || data.transcript}\n\n`;
-
-  if (data.aiResults && Object.keys(data.aiResults).length > 0) {
-    md += `---\n\n## 🤖 AI Enhancements\n\n`;
-    for (const [key, value] of Object.entries(data.aiResults)) {
-      md += `### ${formatKey(key)}\n\n${value}\n\n`;
-    }
-  }
-
-  downloadBlob(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `${slugify(data.title)}.md`);
+function subtitleTime(seconds: number, separator: ',' | '.'): string {
+  const ms = Math.round(seconds * 1000);
+  const pad = (n: number, width = 2) => String(n).padStart(width, '0');
+  return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor((ms % 3600000) / 60000))}:${pad(Math.floor((ms % 60000) / 1000))}${separator}${pad(ms % 1000, 3)}`;
 }
 
-export function exportToDOCX(data: ExportData) {
-  const htmlContent = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <meta charset="utf-8">
-      <title>${data.title}</title>
-      <style>
-        body { font-family: Arial, sans-serif; margin: 40px; color: #1e293b; line-height: 1.6; }
-        h1 { color: #0f766e; border-bottom: 2px solid #14b8a6; padding-bottom: 10px; }
-        h2 { color: #0f766e; margin-top: 30px; }
-        .meta { color: #64748b; font-size: 14px; margin-bottom: 20px; }
-        .box { background: #f0fdf4; border-left: 4px solid #10b981; padding: 15px; margin-bottom: 20px; }
-        .transcript { background: #f8fafc; padding: 20px; border-radius: 8px; font-size: 15px; white-space: pre-wrap; }
-      </style>
-    </head>
-    <body>
-      <h1>${data.title}</h1>
-      <div class="meta">Exported from SpeakApp AI on ${data.createdAt || new Date().toLocaleString()}</div>
-      
-      ${data.summary ? `<div class="box"><h2>Executive Summary</h2><p>${escapeHTML(data.summary).replace(/\n/g, '<br/>')}</p></div>` : ''}
+const spoken = (s: Segment) => (s.speaker ? `${s.speaker}: ${s.text}` : s.text);
 
-      <h2>Transcript</h2>
-      <div class="transcript">${escapeHTML(data.diarizedText || data.transcript).replace(/\n/g, '<br/>')}</div>
-
-      ${data.aiResults && Object.keys(data.aiResults).length > 0 ? `
-        <h2>AI Enhancements</h2>
-        ${Object.entries(data.aiResults).map(([key, val]) => `
-          <h3>${formatKey(key)}</h3>
-          <div class="transcript">${escapeHTML(val).replace(/\n/g, '<br/>')}</div>
-        `).join('')}
-      ` : ''}
-    </body>
-    </html>
-  `;
-
-  downloadBlob(new Blob(['\ufeff' + htmlContent], { type: 'application/msword' }), `${slugify(data.title)}.docx`);
+export function toSRT(segments: Segment[]): string {
+  return segments
+    .map((s, i) => `${i + 1}\n${subtitleTime(s.start, ',')} --> ${subtitleTime(s.end, ',')}\n${spoken(s)}\n`)
+    .join('\n');
 }
 
-export function exportToPDF(data: ExportData) {
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) return;
+export function toVTT(segments: Segment[]): string {
+  const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return `WEBVTT\n\n${segments
+    .map((s) => `${subtitleTime(s.start, '.')} --> ${subtitleTime(s.end, '.')}\n${escape(spoken(s))}\n`)
+    .join('\n')}`;
+}
 
-  printWindow.document.write(`
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <title>${data.title}</title>
-      <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 40px; color: #0f172a; line-height: 1.6; }
-        h1 { color: #0d9488; font-size: 24px; margin-bottom: 8px; }
-        .meta { color: #64748b; font-size: 13px; margin-bottom: 24px; border-bottom: 1px solid #e2e8f0; padding-bottom: 12px; }
-        .section-title { font-size: 18px; font-weight: 600; color: #0f766e; margin-top: 24px; margin-bottom: 12px; }
-        .content-box { background: #f8fafc; border: 1px solid #e2e8f0; padding: 16px; border-radius: 8px; white-space: pre-wrap; font-size: 14px; }
-        .summary-box { background: #ecfdf5; border-left: 4px solid #10b981; padding: 16px; margin-bottom: 20px; font-size: 14px; }
-        @media print {
-          body { padding: 0; }
-        }
-      </style>
-    </head>
-    <body>
-      <h1>${data.title}</h1>
-      <div class="meta">Exported on ${data.createdAt || new Date().toLocaleString()} • Powered by SpeakApp AI</div>
-      
-      ${data.summary ? `
-        <div class="section-title">📌 Executive Summary</div>
-        <div class="summary-box">${escapeHTML(data.summary).replace(/\n/g, '<br/>')}</div>
-      ` : ''}
+function timedLines({ segments, text }: Transcript): string {
+  return segments?.length ? segments.map((s) => `[${formatTime(s.start)}] ${spoken(s)}`).join('\n') : text;
+}
 
-      <div class="section-title">📝 Transcript</div>
-      <div class="content-box">${escapeHTML(data.diarizedText || data.transcript).replace(/\n/g, '<br/>')}</div>
+export function exportToTXT({ title, transcript }: ExportData) {
+  const summary = transcript.summary ? `SUMMARY\n${transcript.summary}\n\n` : '';
+  const translation = transcript.translated_text ? `\n\nTRANSLATION\n${transcript.translated_text}` : '';
+  download(`${title}\n\n${summary}TRANSCRIPT\n${timedLines(transcript)}${translation}\n`, 'text/plain', title, 'txt');
+}
 
-      ${data.aiResults && Object.keys(data.aiResults).length > 0 ? `
-        ${Object.entries(data.aiResults).map(([k, v]) => `
-          <div class="section-title">🤖 ${formatKey(k)}</div>
-          <div class="content-box">${escapeHTML(v).replace(/\n/g, '<br/>')}</div>
-        `).join('')}
-      ` : ''}
+export function exportToSRT({ title, transcript }: ExportData) {
+  download(toSRT(transcript.segments ?? []), 'application/x-subrip', title, 'srt');
+}
 
-      <script>
-        window.onload = function() { window.print(); }
-      </script>
-    </body>
-    </html>
-  `);
-  printWindow.document.close();
+export function exportToVTT({ title, transcript }: ExportData) {
+  download(toVTT(transcript.segments ?? []), 'text/vtt', title, 'vtt');
+}
+
+export function exportToMarkdown({ title, transcript }: ExportData) {
+  const summary = transcript.summary ? `## Summary\n\n${transcript.summary}\n\n` : '';
+  const translation = transcript.translated_text ? `\n\n## Translation\n\n${transcript.translated_text}` : '';
+  download(`# ${title}\n\n${summary}## Transcript\n\n${timedLines(transcript).replace(/\n/g, '  \n')}${translation}\n`, 'text/markdown', title, 'md');
+}
+
+// Word opens web pages saved as .doc. Named .docx, the same file is reported as damaged.
+export function exportToWord({ title, transcript }: ExportData) {
+  download('\ufeff' + documentHTML(title, transcript), 'application/msword', title, 'doc');
+}
+
+export function exportToPDF({ title, transcript }: ExportData) {
+  const win = window.open('', '_blank');
+  if (!win) return;
+  win.document.write(documentHTML(title, transcript));
+  win.document.close();
+  win.focus();
+  win.print();
+}
+
+function documentHTML(title: string, transcript: Transcript): string {
+  const section = (heading: string, body?: string) =>
+    body ? `<h2>${heading}</h2><p>${escapeHTML(body).replace(/\n/g, '<br/>')}</p>` : '';
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHTML(title)}</title>
+<style>body{font-family:Arial,sans-serif;margin:32px;color:#1e293b;line-height:1.6}h1{color:#0f766e;font-size:22px}h2{color:#0f766e;font-size:16px;margin-top:24px}footer{color:#64748b;font-size:12px;margin-top:32px}</style>
+</head><body><h1>${escapeHTML(title)}</h1>
+${section('Summary', transcript.summary)}
+${section('Transcript', timedLines(transcript))}
+${section('Translation', transcript.translated_text)}
+<footer>Made with ${escapeHTML(SITE_NAME)}</footer></body></html>`;
 }
 
 export function copyToClipboard(text: string): Promise<boolean> {
-  return navigator.clipboard.writeText(text)
-    .then(() => true)
-    .catch(() => false);
+  return navigator.clipboard.writeText(text).then(
+    () => true,
+    () => false,
+  );
 }
 
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
+function download(content: string, type: string, title: string, extension: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8` }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
+  link.download = `${fileName(title)}.${extension}`;
   link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function slugify(text: string) {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
+/** Keeps letters of every language, so Hindi titles still give a readable name. */
+export function fileName(title: string): string {
+  return title.replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'transcript';
 }
 
-function formatKey(key: string) {
-  return key.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-}
-
-function escapeHTML(str: string) {
-  return str.replace(/[&<>'"]/g, 
-    tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag));
+function escapeHTML(text: string): string {
+  const map: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' };
+  return text.replace(/[&<>'"]/g, (c) => map[c]);
 }

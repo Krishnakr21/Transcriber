@@ -1,71 +1,48 @@
 package transcription
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
+
+	"transcription-hub/models"
 )
 
-type MultilingualSegment struct {
-	Start      float64 `json:"start"`
-	End        float64 `json:"end"`
-	Text       string  `json:"text"`
-	Language   string  `json:"language"`
-	Confidence float64 `json:"confidence"`
-}
+// WhisperEngine runs Whisper on this computer. It cannot tell speakers apart.
+type WhisperEngine struct{}
 
-type MultilingualResult struct {
-	Language            string                `json:"language"`
-	LanguageProbability float64               `json:"language_probability"`
-	Segments            []MultilingualSegment `json:"segments"`
-	Text                string                `json:"text"`
-}
+func NewWhisperEngine() *WhisperEngine { return &WhisperEngine{} }
 
-type WhisperEngine struct {
-	model string
-}
-
-func NewWhisperEngine(model string) *WhisperEngine {
-	if model == "" {
-		model = "base"
-	}
-	return &WhisperEngine{model: model}
-}
-
-func (e *WhisperEngine) Transcribe(audioPath string) (string, string, error) {
-	// Execute transcribe_multilingual.py script
-	scriptPath := filepath.Join(filepath.Dir(audioPath), "transcribe_multilingual.py")
-	if _, err := os.Stat(scriptPath); os.IsNotExist(err) {
-		// Fallback to current working directory script location
-		scriptPath = "/app/transcription/transcribe_multilingual.py"
-		if _, err := os.Stat(scriptPath); os.IsNotExist(err) {
-			scriptPath = "transcription/transcribe_multilingual.py"
-		}
+func (e *WhisperEngine) Transcribe(ctx context.Context, audioPath string, _ Options) (Result, error) {
+	script := "/app/transcription/transcribe_multilingual.py"
+	if _, err := os.Stat(script); err != nil {
+		script = "transcription/transcribe_multilingual.py"
 	}
 
-	cmd := exec.Command("python3", scriptPath, audioPath)
-	output, err := cmd.CombinedOutput()
+	output, err := exec.CommandContext(ctx, "python3", script, audioPath).CombinedOutput()
 	if err != nil {
-		return "", "", fmt.Errorf("whisper transcription failed: %w, output: %s", err, string(output))
+		return Result{}, fmt.Errorf("whisper: %w: %s", err, output)
 	}
 
-	outputStr := string(output)
-	
-	// Extract JSON between RESULT_JSON_START and RESULT_JSON_END
-	startIdx := strings.Index(outputStr, "RESULT_JSON_START")
-	endIdx := strings.Index(outputStr, "RESULT_JSON_END")
-
-	if startIdx != -1 && endIdx != -1 && endIdx > startIdx {
-		jsonStr := strings.TrimSpace(outputStr[startIdx+len("RESULT_JSON_START") : endIdx])
-		var res MultilingualResult
-		if err := json.Unmarshal([]byte(jsonStr), &res); err == nil {
-			return res.Text, res.Language, nil
-		}
+	_, rest, found := strings.Cut(string(output), "RESULT_JSON_START")
+	body, _, ended := strings.Cut(rest, "RESULT_JSON_END")
+	if !found || !ended {
+		return Result{}, errors.New("whisper: no result in script output")
 	}
-
-	return "", "", fmt.Errorf("failed to parse JSON from script output: %s", outputStr)
+	var parsed struct {
+		Language string          `json:"language"`
+		Text     string          `json:"text"`
+		Segments models.Segments `json:"segments"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		return Result{}, fmt.Errorf("whisper: read result: %w", err)
+	}
+	if strings.TrimSpace(parsed.Text) == "" {
+		return Result{}, errNoSpeech
+	}
+	return Result{Text: parsed.Text, Language: parsed.Language, Segments: parsed.Segments, Source: "whisper"}, nil
 }
-// Added fallback check for empty whisper output segments

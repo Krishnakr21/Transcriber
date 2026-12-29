@@ -2,99 +2,75 @@ package main
 
 import (
 	"log"
+	"net/http"
 	"os"
+	"slices"
+
+	"transcription-hub/config"
 	"transcription-hub/database"
 	"transcription-hub/routes"
 
 	"github.com/gin-gonic/gin"
-	"github.com/go-redis/redis/v8"
 	"github.com/joho/godotenv"
 )
 
 func main() {
-	// Load environment variables
 	if err := godotenv.Load(); err != nil {
-		log.Println("Warning: .env file not found")
+		log.Println("No .env file found, using the environment as it is")
 	}
 
-	// Connect to database
 	if err := database.Connect(); err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
 
-	// Initialize Redis
-	redisURL := os.Getenv("REDIS_URL")
-	if redisURL == "" {
-		redisURL = "localhost:6379"
+	rdb, err := config.NewRedis()
+	if err != nil {
+		log.Fatal(err)
 	}
 
-	var opt *redis.Options
-	var err error
-	if len(redisURL) > 8 && (redisURL[:8] == "redis://" || (len(redisURL) > 9 && redisURL[:9] == "rediss://")) {
-		opt, err = redis.ParseURL(redisURL)
-		if err != nil {
-			log.Fatalf("Failed to parse Redis URL: %v", err)
-		}
-	} else {
-		opt = &redis.Options{
-			Addr: redisURL,
-		}
-	}
-
-	rdb := redis.NewClient(opt)
-
-	// Initialize Gin router
 	router := gin.Default()
 
-	// Use custom CORS middleware to allow cross-origin requests from the frontend browser
-	router.Use(CORSMiddleware())
-
-	// Initialize handlers
-	jobsHandler := routes.NewJobsHandler(rdb)
-
-	// Setup routes
-	api := router.Group("/api")
-	{
-		jobs := api.Group("/jobs")
-		{
-			jobs.POST("/url", jobsHandler.CreateURLJob)
-			jobs.POST("/upload", jobsHandler.CreateUploadJob)
-			jobs.GET("/:job_id", jobsHandler.GetJob)
-		}
-		ai := api.Group("/ai")
-		{
-			ai.POST("/transform", jobsHandler.TransformTranscript)
-		}
-		health := api.Group("/health")
-		{
-			health.GET("/whisper", jobsHandler.GetWhisperHealth)
-		}
+	// The daily limits count IP addresses. Only believe X-Forwarded-For when it
+	// comes from our own proxy, or anyone could fake a new address each time.
+	if err := router.SetTrustedProxies(config.List("TRUSTED_PROXIES")); err != nil {
+		log.Fatalf("TRUSTED_PROXIES is not valid: %v", err)
 	}
+	router.Use(corsMiddleware(config.List("CORS_ORIGINS")))
 
-	// Start server
+	jobsHandler := routes.NewJobsHandler(rdb)
+	api := router.Group("/api")
+	api.POST("/jobs/url", jobsHandler.CreateURLJob)
+	api.POST("/jobs/upload", jobsHandler.CreateUploadJob)
+	api.GET("/jobs/:job_id", jobsHandler.GetJob)
+	api.POST("/ai/transform", jobsHandler.TransformTranscript)
+	api.GET("/health", jobsHandler.Health)
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8000"
 	}
-
 	log.Printf("Server starting on port %s", port)
 	if err := router.Run(":" + port); err != nil {
 		log.Fatalf("Failed to start server: %v", err)
 	}
 }
 
-func CORSMiddleware() gin.HandlerFunc {
+// corsMiddleware lets only our own website call the API from a browser.
+func corsMiddleware(origins []string) gin.HandlerFunc {
+	if len(origins) == 0 {
+		origins = []string{"http://localhost:3000", "http://localhost:3008"}
+	}
 	return func(c *gin.Context) {
-		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE")
-
-		if c.Request.Method == "OPTIONS" {
-			c.AbortWithStatus(204)
+		c.Header("Vary", "Origin")
+		if origin := c.GetHeader("Origin"); slices.Contains(origins, origin) {
+			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Access-Control-Allow-Headers", "Content-Type")
+			c.Header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		}
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
 			return
 		}
-
 		c.Next()
 	}
 }

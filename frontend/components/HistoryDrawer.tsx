@@ -1,50 +1,23 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { copyToClipboard } from './exportUtils';
-
-interface HistoryItem {
-  id: number;
-  toolSlug: string;
-  toolName: string;
-  createdAt: string;
-  transcript: string;
-  summary?: string;
-}
+import { clearHistory, HistoryItem, loadHistory } from './history';
 
 interface HistoryDrawerProps {
-  isOpen: boolean;
   onClose: () => void;
 }
 
-export default function HistoryDrawer({ isOpen, onClose }: HistoryDrawerProps) {
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+export default function HistoryDrawer({ onClose }: HistoryDrawerProps) {
+  const [history, setHistory] = useState<HistoryItem[]>(loadHistory);
   const [search, setSearch] = useState('');
-  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [copiedId, setCopiedId] = useState<string | number | null>(null);
 
-  useEffect(() => {
-    if (isOpen) {
-      try {
-        const stored = JSON.parse(localStorage.getItem('speakapp_history') || '[]');
-        setHistory(stored);
-      } catch (e) {
-        setHistory([]);
-      }
-    }
-  }, [isOpen]);
-
-  const clearHistory = () => {
-    localStorage.removeItem('speakapp_history');
-    setHistory([]);
-  };
-
-  const handleCopy = async (id: number, text: string) => {
+  const handleCopy = async (id: string | number, text: string) => {
     await copyToClipboard(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };
-
-  if (!isOpen) return null;
 
   const filtered = search.trim()
     ? history.filter((h) => h.transcript.toLowerCase().includes(search.toLowerCase()) || h.toolName.toLowerCase().includes(search.toLowerCase()))
@@ -56,16 +29,18 @@ export default function HistoryDrawer({ isOpen, onClose }: HistoryDrawerProps) {
         <div className="flex items-center justify-between pb-4 border-b border-slate-800">
           <div className="flex items-center gap-2">
             <span className="text-xl">📜</span>
-            <h3 className="text-lg font-bold text-slate-100">Transcription History</h3>
+            <h3 className="text-lg font-bold text-slate-100">Your transcripts</h3>
           </div>
           <button
             onClick={onClose}
+            aria-label="Close history"
             className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center text-sm font-bold"
           >
             ✕
           </button>
         </div>
 
+        <p className="mt-3 text-xs text-slate-400">Saved only in this browser.</p>
         <div className="my-4 flex items-center gap-2">
           <input
             type="text"
@@ -76,7 +51,10 @@ export default function HistoryDrawer({ isOpen, onClose }: HistoryDrawerProps) {
           />
           {history.length > 0 && (
             <button
-              onClick={clearHistory}
+              onClick={() => {
+                clearHistory();
+                setHistory([]);
+              }}
               className="px-2.5 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 text-xs border border-rose-800/60 font-medium"
             >
               Clear
@@ -102,8 +80,7 @@ export default function HistoryDrawer({ isOpen, onClose }: HistoryDrawerProps) {
                 <p className="text-xs text-slate-300 line-clamp-3 leading-relaxed mb-3">
                   {item.summary || item.transcript}
                 </p>
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] text-slate-500">ID: #{item.id}</span>
+                <div className="flex justify-end">
                   <button
                     onClick={() => handleCopy(item.id, item.transcript)}
                     className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200"
@@ -119,4 +96,3 @@ export default function HistoryDrawer({ isOpen, onClose }: HistoryDrawerProps) {
     </div>
   );
 }
-// Added mounted state check to avoid hydration mismatch

@@ -1,48 +1,36 @@
 import React from 'react';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
-import Navigation from '../../../components/Navigation';
+import { notFound, permanentRedirect } from 'next/navigation';
 import ToolContainer from '../../../components/ToolContainer';
-import { TOOLS, COMPAT_MAPPINGS, ToolConfig } from '../../../components/tools-config';
+import { TOOLS, COMPAT_MAPPINGS } from '../../../components/tools-config';
 import { Metadata } from 'next';
 
 interface ToolPageProps {
   params: Promise<{ slug: string }>;
 }
 
-export async function generateStaticParams() {
-  const slugs = TOOLS.map((t) => ({ slug: t.slug }));
-  // Add compatibility mappings
-  Object.keys(COMPAT_MAPPINGS).forEach((compatSlug) => {
-    slugs.push({ slug: compatSlug });
-  });
-  return slugs;
+export function generateStaticParams() {
+  return TOOLS.map((t) => ({ slug: t.slug }));
 }
 
 export async function generateMetadata({ params }: ToolPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const resolvedSlug = COMPAT_MAPPINGS[slug] || slug;
-  const tool = TOOLS.find((t) => t.slug === resolvedSlug);
+  const tool = TOOLS.find((t) => t.slug === slug);
+  if (!tool) return {};
 
-  if (!tool) {
-    return { title: 'Tool Not Found | SpeakApp AI' };
-  }
-
+  const url = `/tools/${tool.slug}`;
   return {
-    title: tool.seoTitle || `${tool.name} | SpeakApp AI Toolkit`,
-    description: tool.metaDescription || tool.description,
-    openGraph: {
-      title: tool.name,
-      description: tool.description,
-      type: 'website',
-    },
+    title: tool.seoTitle,
+    description: tool.metaDescription,
+    alternates: { canonical: url },
+    openGraph: { title: tool.seoTitle, description: tool.metaDescription, type: 'website', url },
   };
 }
 
 export default async function ToolPage({ params }: ToolPageProps) {
   const { slug } = await params;
-  const resolvedSlug = COMPAT_MAPPINGS[slug] || slug;
-  const tool = TOOLS.find((t) => t.slug === resolvedSlug);
+  if (COMPAT_MAPPINGS[slug]) permanentRedirect(`/tools/${COMPAT_MAPPINGS[slug]}`);
+  const tool = TOOLS.find((t) => t.slug === slug);
 
   if (!tool) {
     notFound();
@@ -57,7 +45,7 @@ export default async function ToolPage({ params }: ToolPageProps) {
     name: tool.name,
     description: tool.description,
     applicationCategory: 'MultimediaApplication',
-    operatingSystem: 'All',
+    operatingSystem: 'Any',
     offers: {
       '@type': 'Offer',
       price: '0',
@@ -79,7 +67,7 @@ export default async function ToolPage({ params }: ToolPageProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[#070d19] text-slate-100 flex flex-col selection:bg-emerald-500 selection:text-slate-950">
+    <>
       {/* Inject JSON-LD Schema */}
       <script
         type="application/ld+json"
@@ -90,14 +78,12 @@ export default async function ToolPage({ params }: ToolPageProps) {
         dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema) }}
       />
 
-      <Navigation />
-
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-12 w-full flex-1">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
         {/* Breadcrumbs */}
         <div className="flex items-center gap-2 text-xs text-slate-400 mb-8">
           <Link href="/" className="hover:text-emerald-400">Home</Link>
           <span>/</span>
-          <Link href="/#tools-catalog" className="hover:text-emerald-400">Tools</Link>
+          <Link href="/tools" className="hover:text-emerald-400">Tools</Link>
           <span>/</span>
           <span className="text-emerald-400 font-semibold">{tool.name}</span>
         </div>
@@ -120,9 +106,9 @@ export default async function ToolPage({ params }: ToolPageProps) {
 
         {/* Instructions & How to Use */}
         <div className="glass-panel rounded-3xl p-6 sm:p-8 mb-12 border border-slate-800">
-          <h3 className="text-lg font-bold text-slate-100 mb-4 flex items-center gap-2">
+          <h2 className="text-lg font-bold text-slate-100 mb-4 flex items-center gap-2">
             <span>📋</span> How to Use {tool.name}
-          </h3>
+          </h2>
           <ol className="space-y-3 pl-4 list-decimal text-xs sm:text-sm text-slate-300">
             {tool.instructions.map((inst, idx) => (
               <li key={idx} className="leading-relaxed">
@@ -135,13 +121,13 @@ export default async function ToolPage({ params }: ToolPageProps) {
         {/* FAQs Section */}
         {tool.faqs && tool.faqs.length > 0 && (
           <div className="glass-panel rounded-3xl p-6 sm:p-8 mb-12 border border-slate-800">
-            <h3 className="text-lg font-bold text-slate-100 mb-6 flex items-center gap-2">
+            <h2 className="text-lg font-bold text-slate-100 mb-6 flex items-center gap-2">
               <span>❓</span> Frequently Asked Questions
-            </h3>
+            </h2>
             <div className="space-y-4">
               {tool.faqs.map((faq, idx) => (
                 <div key={idx} className="p-4 rounded-2xl bg-slate-950/60 border border-slate-800">
-                  <h4 className="text-sm font-semibold text-emerald-300 mb-1">{faq.question}</h4>
+                  <h3 className="text-sm font-semibold text-emerald-300 mb-1">{faq.question}</h3>
                   <p className="text-xs text-slate-400 leading-relaxed">{faq.answer}</p>
                 </div>
               ))}
@@ -152,7 +138,7 @@ export default async function ToolPage({ params }: ToolPageProps) {
         {/* Related Tools Recommendation */}
         {relatedTools.length > 0 && (
           <div className="mt-12 pt-8 border-t border-slate-800">
-            <h3 className="text-lg font-bold text-slate-100 mb-6">Related {tool.category} Tools</h3>
+            <h2 className="text-lg font-bold text-slate-100 mb-6">Related {tool.category} Tools</h2>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {relatedTools.map((rel) => (
                 <Link
@@ -170,11 +156,7 @@ export default async function ToolPage({ params }: ToolPageProps) {
             </div>
           </div>
         )}
-      </main>
-
-      <footer className="py-6 border-t border-slate-800 text-center text-xs text-slate-500">
-        <p>© 2026 SpeakApp AI Toolkit. All rights reserved.</p>
-      </footer>
-    </div>
+      </div>
+    </>
   );
 }

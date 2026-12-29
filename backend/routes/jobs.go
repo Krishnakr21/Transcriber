@@ -3,13 +3,17 @@ package routes
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"log"
 	"net/http"
 	"os"
-	"strconv"
+	"regexp"
 	"time"
+
 	"transcription-hub/adapters"
+	"transcription-hub/apperr"
 	"transcription-hub/database"
+	"transcription-hub/limits"
 	"transcription-hub/models"
 	"transcription-hub/processors"
 
@@ -18,297 +22,227 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	Queue           = "transcription_jobs"
+	genericErrorMsg = "Something went wrong on our side. Please try again."
+)
+
+var publicID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 type JobsHandler struct {
 	redisClient   *redis.Client
 	uploadAdapter *adapters.UploadAdapter
 }
 
 func NewJobsHandler(redisClient *redis.Client) *JobsHandler {
-	return &JobsHandler{
-		redisClient:   redisClient,
-		uploadAdapter: adapters.NewUploadAdapter(),
-	}
+	return &JobsHandler{redisClient: redisClient, uploadAdapter: adapters.NewUploadAdapter()}
 }
 
-type CreateURLJobRequest struct {
-	URL      string            `json:"url" binding:"required"`
-	ToolSlug string            `json:"tool_slug" binding:"required"`
+// JobMessage is what the API puts in the queue for the worker.
+type JobMessage struct {
+	JobID  uint   `json:"job_id"`
+	Client string `json:"client"` // for the daily limit; kept only while the job waits
+}
+
+type createURLJobRequest struct {
+	URL      string            `json:"url" binding:"required,max=2000"`
+	ToolSlug string            `json:"tool_slug" binding:"required,max=100"`
 	Options  models.JobOptions `json:"options"`
 }
 
-type CreateUploadJobRequest struct {
-	ToolSlug string            `form:"tool_slug" binding:"required"`
+type createUploadJobRequest struct {
+	ToolSlug string            `form:"tool_slug" binding:"required,max=100"`
 	Options  models.JobOptions `form:"options"`
 }
 
-type JobResponse struct {
-	JobID   uint   `json:"job_id"`
-	Status  string `json:"status"`
-	Message string `json:"message,omitempty"`
-}
-
-type JobDetailResponse struct {
-	JobID        uint                `json:"job_id"`
-	Status       string              `json:"status"`
+type jobResponse struct {
+	JobID        string              `json:"job_id"`
+	Status       models.JobStatus    `json:"status"`
+	Title        string              `json:"title,omitempty"`
 	ErrorMessage string              `json:"error_message,omitempty"`
 	CreatedAt    time.Time           `json:"created_at"`
 	CompletedAt  *time.Time          `json:"completed_at,omitempty"`
-	Transcript   *TranscriptResponse `json:"transcript,omitempty"`
+	Transcript   *transcriptResponse `json:"transcript,omitempty"`
 }
 
-type TranscriptResponse struct {
-	Text           string  `json:"text,omitempty"`
-	Language       string  `json:"language,omitempty"`
-	DiarizedText   *string `json:"diarized_text,omitempty"`
-	TranslatedText *string `json:"translated_text,omitempty"`
-	TranslatedLang *string `json:"translated_lang,omitempty"`
-	Summary        *string `json:"summary,omitempty"`
+type transcriptResponse struct {
+	Text           string          `json:"text"`
+	Segments       models.Segments `json:"segments"`
+	Source         string          `json:"source"`
+	Language       string          `json:"language,omitempty"`
+	DiarizedText   *string         `json:"diarized_text,omitempty"`
+	TranslatedText *string         `json:"translated_text,omitempty"`
+	TranslatedLang *string         `json:"translated_lang,omitempty"`
+	Summary        *string         `json:"summary,omitempty"`
 }
 
 func (h *JobsHandler) CreateURLJob(c *gin.Context) {
-	var req CreateURLJobRequest
+	var req createURLJobRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Please paste a link."})
 		return
 	}
-
-	// Get client IP for rate limiting
-	clientIP := c.ClientIP()
-
-	// Check rate limit
-	if err := h.checkRateLimit(clientIP); err != nil {
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
+	link, err := adapters.ParseLink(req.URL, req.ToolSlug)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err)
 		return
 	}
-
-	// Validate URL platform
-	urlAdapter := adapters.NewURLAdapter()
-	if err := urlAdapter.ValidatePlatform(req.URL, req.ToolSlug); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if err := limits.Take(c, h.redisClient, limits.Lookups(), c.ClientIP()); err != nil {
+		fail(c, http.StatusTooManyRequests, err)
 		return
 	}
-
-	// Create job
-	job := models.Job{
-		SourceType: models.SourceTypeURL,
-		SourceRef:  req.URL,
-		ToolSlug:   req.ToolSlug,
-		Status:     models.JobStatusPending,
-		Options:    req.Options,
-	}
-
-	if err := database.DB.Create(&job).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create job"})
-		return
-	}
-
-	// Enqueue job
-	jobMsg := map[string]interface{}{"job_id": job.ID}
-	msgBytes, _ := json.Marshal(jobMsg)
-	if err := h.redisClient.LPush(context.Background(), "transcription_jobs", msgBytes).Err(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to enqueue job"})
-		return
-	}
-
-	c.JSON(http.StatusCreated, JobResponse{
-		JobID:  job.ID,
-		Status: "pending",
-	})
+	h.enqueue(c, models.Job{SourceType: models.SourceTypeURL, SourceRef: link.URL, ToolSlug: req.ToolSlug, Options: req.Options})
 }
 
 func (h *JobsHandler) CreateUploadJob(c *gin.Context) {
-	var req CreateUploadJobRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, adapters.MaxUploadBytes+(1<<20))
+	var req createUploadJobRequest
 	if err := c.ShouldBind(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "This file is too big. The limit is 25 MB."})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Please choose a file."})
 		return
 	}
-
-	// Get client IP for rate limiting
-	clientIP := c.ClientIP()
-
-	
-	// Check rate limit
-	if err := h.checkRateLimit(clientIP); err != nil {
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
-		return
-	}
-
-	// Get uploaded file
 	file, err := c.FormFile("audio")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "No audio file provided"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Please choose a file."})
 		return
 	}
-
-	// Save file using upload adapter
-	audioPath, err := h.uploadAdapter.Save(file, req.ToolSlug)
+	path, err := h.uploadAdapter.Save(file)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		fail(c, http.StatusBadRequest, err)
 		return
 	}
-
-	// Create job
-	job := models.Job{
-		SourceType: models.SourceTypeUpload,
-		SourceRef:  audioPath,
-		ToolSlug:   req.ToolSlug,
-		Status:     models.JobStatusPending,
-		Options:    req.Options,
+	if err := limits.Take(c, h.redisClient, limits.Transcriptions(), c.ClientIP()); err != nil {
+		os.Remove(path)
+		fail(c, http.StatusTooManyRequests, err)
+		return
 	}
+	if !h.enqueue(c, models.Job{SourceType: models.SourceTypeUpload, SourceRef: path, ToolSlug: req.ToolSlug, Options: req.Options}) {
+		os.Remove(path)
+	}
+}
 
+func (h *JobsHandler) enqueue(c *gin.Context, job models.Job) bool {
+	job.PublicID = adapters.RandomID()
+	job.Status = models.JobStatusPending
 	if err := database.DB.Create(&job).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create job"})
-		return
+		fail(c, http.StatusInternalServerError, err)
+		return false
 	}
-
-	// Enqueue job
-	jobMsg := map[string]interface{}{"job_id": job.ID}
-	msgBytes, _ := json.Marshal(jobMsg)
-	if err := h.redisClient.LPush(context.Background(), "transcription_jobs", msgBytes).Err(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to enqueue job"})
-		return
+	msg, err := json.Marshal(JobMessage{JobID: job.ID, Client: c.ClientIP()})
+	if err == nil {
+		err = h.redisClient.LPush(c, Queue, msg).Err()
 	}
-
-	c.JSON(http.StatusCreated, JobResponse{
-		JobID:  job.ID,
-		Status: "pending",
-	})
+	if err != nil {
+		database.DB.Model(&job).Updates(models.Job{Status: models.JobStatusFailed, ErrorMessage: genericErrorMsg})
+		fail(c, http.StatusInternalServerError, err)
+		return false
+	}
+	c.JSON(http.StatusCreated, gin.H{"job_id": job.PublicID, "status": job.Status})
+	return true
 }
 
 func (h *JobsHandler) GetJob(c *gin.Context) {
-	jobID := c.Param("job_id")
-	id, err := strconv.ParseUint(jobID, 10, 32)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid job ID"})
+	id := c.Param("job_id")
+	if !publicID.MatchString(id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})
 		return
 	}
-
 	var job models.Job
-	if err := database.DB.Preload("Transcript").First(&job, id).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+	if err := database.DB.Preload("Transcript").Where("public_id = ?", id).First(&job).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Job not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch job"})
+		fail(c, http.StatusInternalServerError, err)
 		return
 	}
 
-	response := JobDetailResponse{
-		JobID:        job.ID,
-		Status:       string(job.Status),
+	response := jobResponse{
+		JobID:        job.PublicID,
+		Status:       job.Status,
+		Title:        job.Title,
 		ErrorMessage: job.ErrorMessage,
 		CreatedAt:    job.CreatedAt,
 		CompletedAt:  job.CompletedAt,
 	}
-
-	if job.Transcript != nil {
-		response.Transcript = &TranscriptResponse{
-			Text:           job.Transcript.Text,
-			Language:       job.Transcript.Language,
-			DiarizedText:   job.Transcript.DiarizedText,
-			TranslatedText: job.Transcript.TranslatedText,
-			TranslatedLang: job.Transcript.TranslatedLang,
-			Summary:        job.Transcript.Summary,
+	if t := job.Transcript; t != nil {
+		response.Transcript = &transcriptResponse{
+			Text:           t.Text,
+			Segments:       t.Segments,
+			Source:         t.Source,
+			Language:       t.Language,
+			DiarizedText:   t.DiarizedText,
+			TranslatedText: t.TranslatedText,
+			TranslatedLang: t.TranslatedLang,
+			Summary:        t.Summary,
 		}
 	}
-
 	c.JSON(http.StatusOK, response)
 }
 
-func (h *JobsHandler) checkRateLimit(identifier string) error {
-	today := time.Now().Format("2006-01-02")
-
-	var usageLimit models.UsageLimit
-	err := database.DB.Where("identifier = ? AND identifier_type = ? AND usage_date = ?",
-		identifier, "ip", today).First(&usageLimit).Error
-
-	if err == gorm.ErrRecordNotFound {
-		// First request today
-		usageLimit = models.UsageLimit{
-			Identifier:     identifier,
-			IdentifierType: "ip",
-			UsageDate:      time.Now(),
-			RequestCount:   1,
-		}
-		return database.DB.Create(&usageLimit).Error
-	}
-
-	if err != nil {
-		return err
-	}
-
-	// Check limit
-	freeLimit := 5 // Default from env
-	if usageLimit.RequestCount >= freeLimit {
-		return fmt.Errorf("daily limit exceeded")
-	}
-
-	// Increment count
-	usageLimit.RequestCount++
-	return database.DB.Save(&usageLimit).Error
-}
-
-type AITransformRequest struct {
+type aiTransformRequest struct {
 	Text          string `json:"text" binding:"required"`
 	TransformType string `json:"transform_type" binding:"required"`
 	TargetLang    string `json:"target_lang"`
 }
 
 func (h *JobsHandler) TransformTranscript(c *gin.Context) {
-	var req AITransformRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, processors.MaxTextBytes+10_000)
+	var req aiTransformRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "This transcript is too long for the AI tools."})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "There is no text to work on."})
 		return
 	}
-
-	processor := processors.NewAITransformProcessor()
-	result, err := processor.Transform(req.Text, req.TransformType, req.TargetLang)
+	if err := limits.Take(c, h.redisClient, limits.AIActions(), c.ClientIP()); err != nil {
+		fail(c, http.StatusTooManyRequests, err)
+		return
+	}
+	result, err := processors.Transform(c.Request.Context(), req.Text, req.TransformType, req.TargetLang)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		fail(c, http.StatusBadGateway, err)
 		return
 	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"transform_type": req.TransformType,
-		"result":         result,
-	})
+	c.JSON(http.StatusOK, gin.H{"transform_type": req.TransformType, "result": result})
 }
 
-func (h *JobsHandler) GetWhisperHealth(c *gin.Context) {
-	engine := os.Getenv("TRANSCRIPTION_ENGINE")
-	if engine == "" {
-		engine = "whisper"
+// Health tells a monitor whether the API can reach its database and queue.
+func (h *JobsHandler) Health(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c, 3*time.Second)
+	defer cancel()
+	db, err := database.DB.DB()
+	if err == nil {
+		err = db.PingContext(ctx)
 	}
-
-	modelSize := os.Getenv("WHISPER_MODEL_SIZE")
-	if modelSize == "" {
-		modelSize = "large-v3"
+	if err == nil {
+		err = h.redisClient.Ping(ctx).Err()
 	}
-
-	cpuFallback := os.Getenv("WHISPER_CPU_FALLBACK_MODEL")
-	if cpuFallback == "" {
-		cpuFallback = "small"
+	if err != nil {
+		log.Printf("Health check failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "error"})
+		return
 	}
-
-	device := os.Getenv("WHISPER_DEVICE")
-	if device == "" {
-		device = "cpu"
-	}
-
-	computeType := os.Getenv("WHISPER_COMPUTE_TYPE")
-	if computeType == "" {
-		computeType = "int8"
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"status":                     "ok",
-		"engine":                     engine,
-		"whisper_model_size":         modelSize,
-		"whisper_cpu_fallback_model": cpuFallback,
-		"whisper_device":             device,
-		"whisper_compute_type":       computeType,
-		"whisper_force_compute_type": os.Getenv("WHISPER_FORCE_COMPUTE_TYPE") == "true",
-	})
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
-// Structured standard JSON error responses
+// fail logs the full error and sends the visitor a safe message. An error
+// without a visitor message is our fault, whatever status the caller expected.
+func fail(c *gin.Context, status int, err error) {
+	message := apperr.Message(err, "")
+	if message == "" {
+		status, message = http.StatusInternalServerError, genericErrorMsg
+	}
+	if status >= 500 {
+		log.Printf("%s %s: %v", c.Request.Method, c.FullPath(), err)
+	}
+	c.JSON(status, gin.H{"error": message})
+}

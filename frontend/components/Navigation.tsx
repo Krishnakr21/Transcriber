@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { TOOLS, CATEGORIES } from './tools-config';
 import HistoryDrawer from './HistoryDrawer';
+import { SITE_NAME } from '../lib/site';
 
 export default function Navigation() {
   const [isToolsOpen, setIsToolsOpen] = useState(false);
@@ -21,7 +22,7 @@ export default function Navigation() {
               </div>
             </div>
             <span className="font-extrabold text-lg text-slate-100 tracking-tight">
-              SpeakApp<span className="gradient-text-emerald">.ai</span>
+              {SITE_NAME}
             </span>
           </Link>
 
@@ -34,7 +35,7 @@ export default function Navigation() {
             {/* Tools Dropdown */}
             <div className="relative" onMouseEnter={() => setIsToolsOpen(true)} onMouseLeave={() => setIsToolsOpen(false)}>
               <button className="text-xs font-semibold text-slate-300 hover:text-emerald-400 transition flex items-center gap-1 py-2">
-                <span>AI Tools Toolkit</span>
+                <span>All tools</span>
                 <span className="text-[10px]">▼</span>
               </button>
 
@@ -61,17 +62,13 @@ export default function Navigation() {
                     );
                   })}
                   <div className="col-span-2 pt-2 border-t border-slate-800 text-center">
-                    <Link href="/#tools-catalog" className="text-xs font-bold text-teal-400 hover:underline">
-                      View All 20+ Specialized AI Tools →
+                    <Link href="/tools" className="text-xs font-bold text-teal-400 hover:underline">
+                      See all {TOOLS.length} tools →
                     </Link>
                   </div>
                 </div>
               )}
             </div>
-
-            <Link href="/#tools-catalog" className="text-xs font-semibold text-slate-300 hover:text-emerald-400 transition">
-              Browse Tools
-            </Link>
           </nav>
 
           {/* Right Action Buttons */}
@@ -81,20 +78,20 @@ export default function Navigation() {
               className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-300 border border-slate-800 flex items-center gap-1.5 transition"
             >
               <span>📜</span>
-              <span className="hidden sm:inline">History</span>
+              <span>History</span>
             </button>
 
             <Link
-              href="/tools/whatsapp-voice-to-text"
-              className="px-4 py-2 rounded-xl btn-primary-gradient text-slate-950 font-bold text-xs hover:scale-105 transition"
+              href="/tools"
+              className="md:hidden px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs"
             >
-              Start Free ✨
+              Tools
             </Link>
           </div>
         </div>
       </header>
 
-      <HistoryDrawer isOpen={isHistoryOpen} onClose={() => setIsHistoryOpen(false)} />
+      {isHistoryOpen && <HistoryDrawer onClose={() => setIsHistoryOpen(false)} />}
     </>
   );
 }

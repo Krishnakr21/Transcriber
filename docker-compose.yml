@@ -1,3 +1,16 @@
+name: transcriber
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://postgres:postgres@postgres:5432/transcription_hub?sslmode=disable
+  REDIS_URL: redis://redis:6379
+  FREE_LOOKUPS_PER_DAY: ${FREE_LOOKUPS_PER_DAY:-40}
+  FREE_JOBS_PER_DAY: ${FREE_JOBS_PER_DAY:-5}
+  FREE_AI_ACTIONS_PER_DAY: ${FREE_AI_ACTIONS_PER_DAY:-20}
+  TOTAL_JOBS_PER_DAY: ${TOTAL_JOBS_PER_DAY:-200}
+  TOTAL_AI_ACTIONS_PER_DAY: ${TOTAL_AI_ACTIONS_PER_DAY:-1000}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
 services:
   postgres:
     image: postgres:15-alpine
@@ -37,26 +50,18 @@ services:
     ports:
       - "8000:8000"
     environment:
-      DATABASE_URL: postgres://postgres:postgres@postgres:5432/transcription_hub?sslmode=disable
-      REDIS_URL: redis://redis:6379
-      TRANSCRIPTION_ENGINE: ${TRANSCRIPTION_ENGINE:-whisper}
-      WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-large-v3}
-      WHISPER_CPU_FALLBACK_MODEL: ${WHISPER_CPU_FALLBACK_MODEL:-small}
-      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
-      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
-      WHISPER_FORCE_COMPUTE_TYPE: ${WHISPER_FORCE_COMPUTE_TYPE:-false}
-      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY}
-      ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY}
-      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      <<: *app-env
       PORT: 8000
-      FREE_JOBS_PER_DAY: 5
+      GIN_MODE: release
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:3008}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
-      - /tmp/transcription_uploads:/tmp/transcription_uploads
+      - uploads:/tmp/transcription_uploads
 
   worker:
     build:
@@ -64,29 +69,36 @@ services:
       dockerfile: Dockerfile.worker
     container_name: transcription_worker
     environment:
-      DATABASE_URL: postgres://postgres:postgres@postgres:5432/transcription_hub?sslmode=disable
-      REDIS_URL: redis://redis:6379
+      <<: *app-env
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-3}
+      MAX_AUDIO_MINUTES: ${MAX_AUDIO_MINUTES:-60}
       TRANSCRIPTION_ENGINE: ${TRANSCRIPTION_ENGINE:-whisper}
+      ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY:-}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+      ENABLE_LLM_CORRECTION_PASS: ${ENABLE_LLM_CORRECTION_PASS:-false}
+      PROXY_URL: ${PROXY_URL:-}
       WHISPER_MODEL_SIZE: ${WHISPER_MODEL_SIZE:-large-v3}
       WHISPER_CPU_FALLBACK_MODEL: ${WHISPER_CPU_FALLBACK_MODEL:-small}
       WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
       WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
       WHISPER_FORCE_COMPUTE_TYPE: ${WHISPER_FORCE_COMPUTE_TYPE:-false}
-      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY}
-      ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY}
-      OPENAI_API_KEY: ${OPENAI_API_KEY}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
-      - /tmp/transcription_uploads:/tmp/transcription_uploads
+      - uploads:/tmp/transcription_uploads
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3008}
+        NEXT_PUBLIC_SITE_NAME: ${NEXT_PUBLIC_SITE_NAME:-Transcriber}
+        NEXT_PUBLIC_CONTACT_EMAIL: ${NEXT_PUBLIC_CONTACT_EMAIL:-}
     container_name: transcription_frontend
     ports:
       - "3008:3000"
@@ -96,4 +108,4 @@ services:
 volumes:
   postgres_data:
   redis_data:
-# Verified production compose services setup
+  uploads:

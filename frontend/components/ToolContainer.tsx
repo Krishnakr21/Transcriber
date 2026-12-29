@@ -1,435 +1,317 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ToolConfig } from './tools-config';
-import AudioPlayer from './AudioPlayer';
+import MediaPlayer from './MediaPlayer';
 import TranscriptViewer from './TranscriptViewer';
 import AIEnhancements from './AIEnhancements';
-import { exportToTXT, exportToMarkdown, exportToDOCX, exportToPDF } from './exportUtils';
+import ExportButtons from './ExportButtons';
+import { saveToHistory } from './history';
+import { createLinkJob, createUploadJob, getJob, Job, Transcript } from '../lib/api';
+import { LANGUAGES } from '../lib/languages';
 
-interface ToolContainerProps {
-  tool: ToolConfig;
-}
+type Mode = 'url' | 'upload' | 'record';
 
-const STEPS = [
-  'Uploading media...',
-  'Extracting audio track...',
-  'Running AI Whisper model...',
-  'Generating transcripts & speaker labels...',
-  'Almost done...',
+const MODES: { id: Mode; label: string }[] = [
+  { id: 'url', label: '🔗 Paste Link' },
+  { id: 'upload', label: '📁 Upload File' },
+  { id: 'record', label: '🎙️ Record' },
 ];
 
-export default function ToolContainer({ tool }: ToolContainerProps) {
-  const [activeTab, setActiveTab] = useState<'upload' | 'url' | 'record'>(tool.inputType);
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const POLL_MS = 1500;
+const GIVE_UP_AFTER_MS = 35 * 60 * 1000;
+
+interface Result {
+  title: string;
+  transcript: Transcript;
+  source: { file?: File; link?: string };
+  summaryMissing: boolean;
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Waits for the job, and forgives a few failed checks in a row (weak mobile internet). */
+async function waitForJob(id: string, onUpdate: (job: Job) => void, signal: AbortSignal): Promise<Job> {
+  const started = Date.now();
+  let failures = 0;
+  while (!signal.aborted) {
+    await wait(POLL_MS);
+    try {
+      const job = await getJob(id);
+      failures = 0;
+      if (job.status === 'completed' || job.status === 'failed') return job;
+      onUpdate(job);
+    } catch (err) {
+      if (++failures >= 8) throw err;
+    }
+    if (Date.now() - started > GIVE_UP_AFTER_MS) throw new Error('This is taking too long. Please try again later.');
+  }
+  throw new Error('Cancelled');
+}
+
+export default function ToolContainer({ tool }: { tool: ToolConfig }) {
+  const [mode, setMode] = useState<Mode>(tool.inputType);
   const [file, setFile] = useState<File | null>(null);
-  const [urlInput, setUrlInput] = useState('');
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
+  const [link, setLink] = useState('');
+  const [recording, setRecording] = useState(false);
+  const [recorded, setRecorded] = useState<File | null>(null);
   const [recordingTime, setRecordingTime] = useState(0);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
 
-  // Job processing states
-  const [status, setStatus] = useState<'idle' | 'processing' | 'completed' | 'error'>('idle');
-  const [currentStepIdx, setCurrentStepIdx] = useState(0);
+  const [diarize, setDiarize] = useState(Boolean(tool.defaultOptions.diarize));
+  const [summarize, setSummarize] = useState(Boolean(tool.defaultOptions.summarize));
+  const [translateTo, setTranslateTo] = useState(tool.defaultOptions.translate_to || '');
+
+  const [progress, setProgress] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
-  const [jobId, setJobId] = useState<number | null>(null);
-  const [result, setResult] = useState<any>(null);
-  const [seekTime, setSeekTime] = useState<number | undefined>(undefined);
+  const [result, setResult] = useState<Result | null>(null);
+  const [seek, setSeek] = useState<{ time: number } | undefined>();
+  const abortRef = useRef<AbortController | null>(null);
+  const resultRef = useRef<HTMLDivElement | null>(null);
 
-  // Options toggles
-  const [diarize, setDiarize] = useState<boolean>(Boolean(tool.defaultOptions.diarize));
-  const [summarize, setSummarize] = useState<boolean>(tool.defaultOptions.summarize ?? true);
-  const [translateLang, setTranslateLang] = useState<string>(tool.defaultOptions.translate_to || '');
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      recorderRef.current?.stream.getTracks().forEach((track) => track.stop());
+    },
+    [],
+  );
 
-  // Reset states on tool change
   useEffect(() => {
-    setActiveTab(tool.inputType);
-    setFile(null);
-    setUrlInput('');
-    setStatus('idle');
-    setResult(null);
-    setErrorMessage('');
-  }, [tool.slug]);
+    if (!recording) return;
+    const timer = setInterval(() => setRecordingTime((t) => t + 1), 1000);
+    return () => clearInterval(timer);
+  }, [recording]);
 
-  // Audio Recording Handlers
+  useEffect(() => {
+    if (result) resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [result]);
+
   const startRecording = async () => {
+    setErrorMessage('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
-      mediaRecorderRef.current = mediaRecorder;
+      // 48 kbit/s keeps about an hour of speech under the upload limit.
+      const recorder = new MediaRecorder(stream, { audioBitsPerSecond: 48000 });
       const chunks: Blob[] = [];
-
-      mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
-      mediaRecorder.onstop = () => {
-        const blob = new Blob(chunks, { type: 'audio/webm' });
-        setRecordedBlob(blob);
+      recorder.ondataavailable = (e) => chunks.push(e.data);
+      recorder.onstop = () => {
+        // Safari records MP4, other browsers WebM.
+        const type = recorder.mimeType || 'audio/webm';
+        setRecorded(new File(chunks, type.includes('mp4') ? 'recording.m4a' : 'recording.webm', { type }));
         stream.getTracks().forEach((track) => track.stop());
       };
-
-      mediaRecorder.start();
-      setIsRecording(true);
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecorded(null);
       setRecordingTime(0);
-
-      timerRef.current = setInterval(() => {
-        setRecordingTime((prev) => prev + 1);
-      }, 1000);
-    } catch (err) {
-      setErrorMessage('Microphone access denied. Please grant permission in browser settings.');
+      setRecording(true);
+    } catch {
+      setErrorMessage('We need permission to use your microphone. You can allow it in your browser settings.');
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
-      if (timerRef.current) clearInterval(timerRef.current);
-    }
+    recorderRef.current?.stop();
+    setRecording(false);
   };
 
-  // Submit Job Handler
-  const handleStartProcess = async () => {
+  const start = async () => {
     setErrorMessage('');
-    if (activeTab === 'upload' && !file) {
-      setErrorMessage('Please upload an audio or video file.');
-      return;
-    }
-    if (activeTab === 'url' && !urlInput.trim()) {
-      setErrorMessage('Please enter a valid video or Reel URL.');
-      return;
-    }
-    if (activeTab === 'record' && !recordedBlob) {
-      setErrorMessage('Please record audio first.');
-      return;
-    }
+    const upload = mode === 'upload' ? file : mode === 'record' ? recorded : null;
+    if (mode === 'url' && !link.trim()) return setErrorMessage('Please paste a video link first.');
+    if (mode === 'upload' && !upload) return setErrorMessage('Please choose an audio or video file first.');
+    if (mode === 'record' && !upload) return setErrorMessage('Please record something first.');
+    if (upload && upload.size > MAX_UPLOAD_BYTES) return setErrorMessage('This file is too big. The limit is 25 MB.');
 
-    // Client-side file size check (25MB limit)
-    if (file && file.size > 25 * 1024 * 1024) {
-      setErrorMessage('Maximum upload size exceeded. Free tier limit is 25MB.');
-      return;
-    }
-
-    setStatus('processing');
-    setCurrentStepIdx(0);
-
-    // Simulate animated progress steps
-    const stepTimer = setInterval(() => {
-      setCurrentStepIdx((prev) => (prev < STEPS.length - 1 ? prev + 1 : prev));
-    }, 1800);
-
+    abortRef.current?.abort();
+    const abort = new AbortController();
+    abortRef.current = abort;
+    setResult(null);
+    setSeek(undefined);
+    setProgress(upload ? 'Uploading your file…' : 'Checking the link…');
     try {
-      let createdJobId: number;
+      const options = { diarize, summarize, translate_to: translateTo };
+      const created = upload ? await createUploadJob(upload, tool.slug, options) : await createLinkJob(link.trim(), tool.slug, options);
+      setProgress('Waiting for a free slot…');
+      const job = await waitForJob(
+        created.job_id,
+        (j) => setProgress(j.status === 'processing' ? 'Making your transcript…' : 'Waiting for a free slot…'),
+        abort.signal,
+      );
+      if (abort.signal.aborted) return;
+      if (job.status === 'failed' || !job.transcript) throw new Error(job.error_message || 'Something went wrong. Please try again.');
 
-      if (activeTab === 'url') {
-        const res = await fetch('http://localhost:8000/api/jobs/url', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: urlInput,
-            tool_slug: tool.slug,
-            options: { diarize, summarize, translate_to: translateLang },
-          }),
-        });
-
-        if (!res.ok) {
-          const errData = await res.json();
-          throw new Error(errData.error || 'Failed to submit URL job.');
-        }
-        const data = await res.json();
-        createdJobId = data.job_id;
-      } else {
-        const formData = new FormData();
-        const uploadFile = activeTab === 'record' ? new File([recordedBlob!], 'recording.webm', { type: 'audio/webm' }) : file!;
-        formData.append('audio', uploadFile);
-        formData.append('tool_slug', tool.slug);
-        formData.append('options', JSON.stringify({ diarize, summarize, translate_to: translateLang }));
-
-        const res = await fetch('http://localhost:8000/api/jobs/upload', {
-          method: 'POST',
-          body: formData,
-        });
-
-        if (!res.ok) {
-          const errData = await res.json();
-          throw new Error(errData.error || 'Failed to submit file upload.');
-        }
-        const data = await res.json();
-        createdJobId = data.job_id;
-      }
-
-      setJobId(createdJobId);
-      pollJobStatus(createdJobId, stepTimer);
-    } catch (err: any) {
-      clearInterval(stepTimer);
-      setStatus('error');
-      setErrorMessage(err.message || 'An error occurred during processing.');
+      const title = job.title || (mode === 'upload' && upload ? upload.name.replace(/\.[^.]+$/, '') : tool.name);
+      setResult({
+        title,
+        transcript: job.transcript,
+        source: upload ? { file: upload } : { link: link.trim() },
+        summaryMissing: (summarize && !job.transcript.summary) || (Boolean(translateTo) && !job.transcript.translated_text),
+      });
+      saveToHistory({
+        id: job.job_id,
+        toolName: title,
+        createdAt: new Date().toISOString(),
+        transcript: job.transcript.text,
+        summary: job.transcript.summary || '',
+      });
+    } catch (err) {
+      if (!abort.signal.aborted) setErrorMessage(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
+    } finally {
+      if (!abort.signal.aborted) setProgress(null);
     }
   };
 
-  // Poll GET /api/jobs/{id}
-  const pollJobStatus = (id: number, stepTimer: NodeJS.Timeout) => {
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetch(`http://localhost:8000/api/jobs/${id}`);
-        if (!res.ok) return;
-
-        const data = await res.json();
-        if (data.status === 'completed') {
-          clearInterval(interval);
-          clearInterval(stepTimer);
-          setStatus('completed');
-          setResult(data.transcript);
-
-          // Store in LocalStorage History
-          saveToHistory({
-            id,
-            toolSlug: tool.slug,
-            toolName: tool.name,
-            createdAt: new Date().toISOString(),
-            transcript: data.transcript?.text || '',
-            summary: data.transcript?.summary || '',
-          });
-        } else if (data.status === 'failed') {
-          clearInterval(interval);
-          clearInterval(stepTimer);
-          setStatus('error');
-          setErrorMessage(data.error_message || 'Transcription processing failed.');
-        }
-      } catch (e) {
-        // Retry silently
-      }
-    }, 2000);
-  };
+  const busy = progress !== null;
 
   return (
-    <div className="w-full">
-      {/* Input Selection & Mode Container */}
-      <div className="glass-panel rounded-3xl p-6 sm:p-8 mb-8 border border-emerald-500/20 shadow-2xl shadow-emerald-950/30">
-        <div className="flex items-center justify-between gap-4 mb-6 pb-4 border-b border-slate-800 flex-wrap">
-          <div className="flex items-center gap-2">
-            <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse" />
-            <h2 className="text-lg font-bold text-slate-100">{tool.name} Input</h2>
-          </div>
-
-          {/* Mode Tabs */}
-          <div className="flex items-center gap-1 bg-slate-950/80 p-1 rounded-2xl border border-slate-800">
+    <div className="w-full text-left">
+      <div className="glass-panel rounded-3xl p-5 sm:p-8 mb-8">
+        <div className="flex items-center gap-1 bg-slate-950/80 p-1 rounded-2xl border border-slate-800 mb-5 w-full sm:w-fit" role="tablist">
+          {MODES.map((m) => (
             <button
-              onClick={() => setActiveTab('upload')}
-              className={`px-4 py-1.5 rounded-xl text-xs font-semibold transition ${
-                activeTab === 'upload' ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-slate-200'
+              key={m.id}
+              role="tab"
+              aria-selected={mode === m.id}
+              onClick={() => setMode(m.id)}
+              className={`flex-1 sm:flex-none px-3 sm:px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition ${
+                mode === m.id ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              📁 File Upload
+              {m.label}
             </button>
-            <button
-              onClick={() => setActiveTab('url')}
-              className={`px-4 py-1.5 rounded-xl text-xs font-semibold transition ${
-                activeTab === 'url' ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              🔗 Paste URL
-            </button>
-            <button
-              onClick={() => setActiveTab('record')}
-              className={`px-4 py-1.5 rounded-xl text-xs font-semibold transition ${
-                activeTab === 'record' ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              🎙️ Record Voice
-            </button>
-          </div>
+          ))}
         </div>
 
-        {/* Tab 1: File Upload */}
-        {activeTab === 'upload' && (
-          <div
+        {mode === 'url' && (
+          <div>
+            <label htmlFor="video-link" className="text-sm font-semibold text-slate-200 block mb-2">
+              {tool.acceptedSources?.[0] === 'instagram.com' ? 'Instagram link' : tool.acceptedSources ? 'YouTube link' : 'YouTube or Instagram link'}
+            </label>
+            <input
+              id="video-link"
+              type="url"
+              inputMode="url"
+              autoComplete="off"
+              placeholder={tool.acceptedSources?.[0] === 'instagram.com' ? 'https://www.instagram.com/reel/…' : 'https://www.youtube.com/watch?v=…'}
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && !busy && start()}
+              className="w-full glass-input px-4 py-3.5 rounded-2xl text-base"
+            />
+            <p className="text-xs text-slate-400 mt-2">Works with public videos only.</p>
+          </div>
+        )}
+
+        {mode === 'upload' && (
+          <label
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
-              if (e.dataTransfer.files?.[0]) setFile(e.dataTransfer.files[0]);
+              if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
             }}
-            className="border-2 border-dashed border-emerald-500/30 hover:border-emerald-400/60 rounded-2xl p-8 text-center bg-slate-950/40 hover:bg-slate-900/40 transition cursor-pointer"
+            className="block border-2 border-dashed border-emerald-500/30 hover:border-emerald-400/60 focus-within:border-emerald-400 rounded-2xl p-8 text-center bg-slate-950/40 transition cursor-pointer"
           >
             <input
               type="file"
-              id="file-upload"
-              accept="audio/*,video/*"
+              accept="audio/*,video/*,.ogg,.oga,.opus,.m4a,.amr"
               onChange={(e) => e.target.files?.[0] && setFile(e.target.files[0])}
-              className="hidden"
+              className="sr-only"
             />
-            <label htmlFor="file-upload" className="cursor-pointer block">
-              <div className="w-14 h-14 mx-auto mb-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 text-2xl">
-                📂
-              </div>
-              {file ? (
-                <div>
-                  <p className="text-sm font-bold text-emerald-300">{file.name}</p>
-                  <p className="text-xs text-slate-400 mt-1">{(file.size / (1024 * 1024)).toFixed(2)} MB</p>
-                </div>
-              ) : (
-                <div>
-                  <p className="text-sm font-semibold text-slate-200">Drag & drop your file here, or click to browse</p>
-                  <p className="text-xs text-slate-400 mt-1">Supported: MP3, WAV, M4A, AAC, OGG, MP4, MOV, WEBM (Max 25MB)</p>
-                </div>
-              )}
-            </label>
-          </div>
+            <span className="block text-3xl mb-2">📂</span>
+            {file ? (
+              <>
+                <span className="block text-sm font-bold text-emerald-300 break-all">{file.name}</span>
+                <span className="block text-xs text-slate-400 mt-1">{(file.size / (1024 * 1024)).toFixed(2)} MB</span>
+              </>
+            ) : (
+              <>
+                <span className="block text-sm font-semibold text-slate-200">Drop a file here, or tap to choose one</span>
+                <span className="block text-xs text-slate-400 mt-1">MP3, M4A, OGG, OPUS, WAV, AAC, MP4, MOV, WEBM. Up to 25 MB and 60 minutes.</span>
+              </>
+            )}
+          </label>
         )}
 
-        {/* Tab 2: URL Input */}
-        {activeTab === 'url' && (
-          <div className="space-y-3">
-            <label className="text-xs font-semibold text-slate-300 block">Paste Video or Audio URL:</label>
-            <div className="relative">
-              <input
-                type="url"
-                placeholder="e.g. https://www.instagram.com/reel/... or https://youtu.be/..."
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                className="w-full glass-input px-4 py-3.5 rounded-2xl text-sm border-slate-700/80 pr-24"
-              />
-              <span className="absolute right-4 top-3.5 text-xs text-slate-400 font-mono">YouTube / IG</span>
-            </div>
-            <p className="text-xs text-slate-400">Supports public YouTube videos, Instagram Reels, and direct media URLs.</p>
-          </div>
-        )}
-
-        {/* Tab 3: Record Voice */}
-        {activeTab === 'record' && (
+        {mode === 'record' && (
           <div className="text-center py-6 bg-slate-950/40 rounded-2xl border border-slate-800">
-            <div className="mb-4">
-              <button
-                onClick={isRecording ? stopRecording : startRecording}
-                className={`w-20 h-20 rounded-full mx-auto flex items-center justify-center text-3xl font-bold transition transform hover:scale-105 ${
-                  isRecording
-                    ? 'bg-rose-500 text-white animate-pulse shadow-lg shadow-rose-500/40'
-                    : 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow-lg shadow-emerald-500/30'
-                }`}
-              >
-                {isRecording ? '⏹' : '🎙️'}
-              </button>
-            </div>
+            <button
+              onClick={recording ? stopRecording : startRecording}
+              aria-label={recording ? 'Stop recording' : 'Start recording'}
+              className={`w-20 h-20 rounded-full mx-auto mb-4 flex items-center justify-center text-3xl transition ${
+                recording ? 'bg-rose-500 text-white animate-pulse' : 'bg-emerald-500 text-slate-950'
+              }`}
+            >
+              {recording ? '⏹' : '🎙️'}
+            </button>
             <p className="text-sm font-semibold text-slate-200">
-              {isRecording ? `Recording... (${recordingTime}s)` : recordedBlob ? 'Recording captured!' : 'Click to start recording'}
+              {recording ? `Recording… ${recordingTime}s` : recorded ? `Recorded ${recordingTime}s. Ready to go.` : 'Tap to start recording'}
             </p>
           </div>
         )}
 
-        {/* Error Alert */}
         {errorMessage && (
-          <div className="mt-4 p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs font-medium flex items-center gap-2">
-            <span>⚠️</span>
-            <span>{errorMessage}</span>
-          </div>
+          <p role="alert" className="mt-4 p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-sm">
+            {errorMessage}
+          </p>
         )}
 
-        {/* Options & Action Button */}
-        <div className="mt-6 pt-4 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-4 flex-wrap text-xs text-slate-300">
+        <div className="mt-6 pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-x-5 gap-y-3 flex-wrap text-xs text-slate-300">
             <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={diarize}
-                onChange={(e) => setDiarize(e.target.checked)}
-                className="accent-emerald-400 rounded"
-              />
-              <span>Speaker Labels (Diarization)</span>
+              <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} className="accent-emerald-400" />
+              Speaker labels
             </label>
-
             <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={summarize}
-                onChange={(e) => setSummarize(e.target.checked)}
-                className="accent-emerald-400 rounded"
-              />
-              <span>Auto Summary</span>
+              <input type="checkbox" checked={summarize} onChange={(e) => setSummarize(e.target.checked)} className="accent-emerald-400" />
+              Summary
             </label>
+            {tool.defaultOptions.translate_to && (
+              <label className="flex items-center gap-2">
+                Translate to
+                <select value={translateTo} onChange={(e) => setTranslateTo(e.target.value)} className="glass-input px-2 py-1.5 rounded-lg">
+                  {LANGUAGES.map((l) => (
+                    <option key={l} value={l} className="bg-slate-900">
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
-
           <button
-            onClick={handleStartProcess}
-            disabled={status === 'processing'}
-            className="w-full sm:w-auto px-8 py-3.5 rounded-2xl btn-primary-gradient text-slate-950 font-bold text-sm hover:scale-105 transition disabled:opacity-50"
+            onClick={start}
+            disabled={busy || recording}
+            className="w-full sm:w-auto px-8 py-3.5 rounded-2xl btn-primary-gradient text-sm font-bold disabled:opacity-50"
           >
-            {status === 'processing' ? 'Processing...' : 'Start AI Transcription →'}
+            {busy ? 'Working…' : 'Get Transcript'}
           </button>
         </div>
+
+        {busy && (
+          <div role="status" className="mt-6 flex items-center justify-center gap-3 text-sm text-slate-200">
+            <span className="w-5 h-5 rounded-full border-2 border-emerald-400 border-t-transparent animate-spin" />
+            {progress}
+          </div>
+        )}
       </div>
 
-      {/* Progress State */}
-      {status === 'processing' && (
-        <div className="glass-panel rounded-2xl p-6 mb-8 text-center border border-emerald-500/30">
-          <div className="w-12 h-12 mx-auto mb-4 rounded-full border-4 border-emerald-400 border-t-transparent animate-spin" />
-          <h3 className="text-base font-bold text-slate-100">{STEPS[currentStepIdx]}</h3>
-          <div className="w-full max-w-md mx-auto h-2 bg-slate-800 rounded-full mt-4 overflow-hidden">
-            <div
-              className="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 transition-all duration-500"
-              style={{ width: `${((currentStepIdx + 1) / STEPS.length) * 100}%` }}
-            />
-          </div>
-          <p className="text-xs text-slate-400 mt-2">Estimated time remaining: ~5-15 seconds</p>
-        </div>
-      )}
-
-      {/* Completed Results Display */}
-      {status === 'completed' && result && (
-        <div>
-          {/* Export Action Bar */}
-          <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-            <h3 className="text-lg font-bold text-slate-100">Analysis Results</h3>
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                onClick={() => exportToPDF({ title: tool.name, transcript: result.text, summary: result.summary, diarizedText: result.diarized_text })}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium border border-slate-700"
-              >
-                📄 PDF Export
-              </button>
-              <button
-                onClick={() => exportToDOCX({ title: tool.name, transcript: result.text, summary: result.summary, diarizedText: result.diarized_text })}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium border border-slate-700"
-              >
-                📘 Word (DOCX)
-              </button>
-              <button
-                onClick={() => exportToMarkdown({ title: tool.name, transcript: result.text, summary: result.summary, diarizedText: result.diarized_text })}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium border border-slate-700"
-              >
-                🏷️ Markdown
-              </button>
-              <button
-                onClick={() => exportToTXT({ title: tool.name, transcript: result.text, summary: result.summary, diarizedText: result.diarized_text })}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium border border-slate-700"
-              >
-                📝 Text (TXT)
-              </button>
-            </div>
-          </div>
-
-          <AudioPlayer title={tool.name} currentTime={seekTime} />
-
-          <TranscriptViewer
-            transcriptText={result.text || ''}
-            diarizedText={result.diarized_text}
-            language={result.language}
-            onTimestampClick={(sec) => setSeekTime(sec)}
-          />
-
-          <AIEnhancements
-            transcriptText={result.text || ''}
-            initialSummary={result.summary}
-            initialTranslation={result.translated_text}
-          />
+      {result && (
+        <div ref={resultRef} className="scroll-mt-20">
+          <h2 className="text-lg font-bold text-slate-100 mb-3">{result.title}</h2>
+          <ExportButtons title={result.title} transcript={result.transcript} />
+          {result.summaryMissing && (
+            <p className="mb-4 p-3 rounded-xl bg-amber-950/50 border border-amber-500/30 text-amber-200 text-sm">
+              Your transcript is ready, but the AI service for summaries and translations isn&apos;t available right now.
+            </p>
+          )}
+          <MediaPlayer file={result.source.file} link={result.source.link} seek={seek} />
+          <TranscriptViewer transcript={result.transcript} onSeek={(time) => setSeek({ time })} />
+          <AIEnhancements transcript={result.transcript} />
         </div>
       )}
     </div>
   );
-}
-
-function saveToHistory(item: { id: number; toolSlug: string; toolName: string; createdAt: string; transcript: string; summary: string }) {
-  try {
-    const existing = JSON.parse(localStorage.getItem('speakapp_history') || '[]');
-    const updated = [item, ...existing.filter((h: any) => h.id !== item.id)].slice(0, 20);
-    localStorage.setItem('speakapp_history', JSON.stringify(updated));
-  } catch (e) {}
 }

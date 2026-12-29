@@ -10,6 +10,12 @@ RUN npm ci
 # Copy source code
 COPY . .
 
+# These public settings are written into the pages while building
+ARG NEXT_PUBLIC_API_BASE_URL
+ARG NEXT_PUBLIC_SITE_URL
+ARG NEXT_PUBLIC_SITE_NAME
+ARG NEXT_PUBLIC_CONTACT_EMAIL
+
 # Build the application
 RUN npm run build
 

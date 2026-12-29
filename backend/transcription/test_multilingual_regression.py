@@ -17,7 +17,7 @@ class TestMultilingualTranscriptionRegression(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Look for test_reel.m4a in root or temp directory
-        cls.audio_path = "/Users/krishna/Downloads/Transcript/test_reel.m4a"
+        cls.audio_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "test_reel.m4a")
         if not os.path.exists(cls.audio_path):
             cls.audio_path = "/tmp/test_reel.m4a"
         

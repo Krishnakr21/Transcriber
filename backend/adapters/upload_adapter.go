@@ -1,6 +1,8 @@
 package adapters
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -8,86 +10,88 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"transcription-hub/apperr"
 )
 
-type UploadAdapter struct {
-	MaxFileSize  int64
-	AllowedTypes []string
+const (
+	MaxUploadBytes = 25 << 20
+	tempDir        = "/tmp/transcription_uploads"
+)
+
+// Go's type detection does not know many real audio files (Ogg voice notes, M4A,
+// AAC, MP3 without tags), so the file name decides what is accepted, detection only
+// blocks files that are clearly something else, and the worker checks the sound.
+var allowedExtensions = map[string]bool{
+	".mp3": true, ".wav": true, ".m4a": true, ".aac": true, ".ogg": true, ".oga": true,
+	".opus": true, ".flac": true, ".amr": true, ".wma": true, ".mp4": true, ".mov": true,
+	".m4v": true, ".webm": true, ".mkv": true, ".avi": true, ".3gp": true,
 }
 
-func NewUploadAdapter() *UploadAdapter {
-	return &UploadAdapter{
-		MaxFileSize:  25 * 1024 * 1024, // 25MB
-		AllowedTypes: []string{"audio/mpeg", "audio/wav", "audio/mp4", "audio/ogg", "audio/x-m4a", "audio/aac", "video/mp4", "video/quicktime"},
-	}
-}
+type UploadAdapter struct{}
 
-func (a *UploadAdapter) Save(file *multipart.FileHeader, toolSlug string) (string, error) {
-	// Validate file size
-	if file.Size > a.MaxFileSize {
-		return "", fmt.Errorf("file size exceeds maximum allowed size of 25MB")
+func NewUploadAdapter() *UploadAdapter { return &UploadAdapter{} }
+
+// Save checks an uploaded file and stores it under a random name.
+func (a *UploadAdapter) Save(file *multipart.FileHeader) (string, error) {
+	if file.Size > MaxUploadBytes {
+		return "", apperr.New("This file is too big. The limit is 25 MB.")
+	}
+	ext := strings.ToLower(filepath.Ext(file.Filename))
+	if !allowedExtensions[ext] {
+		return "", apperr.New("Please upload an audio or video file, such as MP3, M4A, OGG, WAV or MP4.")
 	}
 
-	// Open the file
 	src, err := file.Open()
 	if err != nil {
-		return "", fmt.Errorf("failed to open uploaded file: %w", err)
+		return "", fmt.Errorf("open upload: %w", err)
 	}
 	defer src.Close()
 
-	// Validate file type by reading first 512 bytes
-	buffer := make([]byte, 512)
-	_, err = src.Read(buffer)
-	if err != nil && err != io.EOF {
-		return "", fmt.Errorf("failed to read file header: %w", err)
+	head := make([]byte, 512)
+	n, err := io.ReadFull(src, head)
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return "", apperr.New("This file is empty.")
+	}
+	kind := http.DetectContentType(head[:n])
+	media := strings.HasPrefix(kind, "audio/") || strings.HasPrefix(kind, "video/")
+	if !media && kind != "application/ogg" && kind != "application/octet-stream" {
+		return "", apperr.New("This file doesn't contain audio or video.")
+	}
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("read upload: %w", err)
 	}
 
-	// Reset file pointer
-	_, err = src.Seek(0, 0)
+	path, err := newTempPath("upload", ext)
 	if err != nil {
-		return "", fmt.Errorf("failed to reset file pointer: %w", err)
+		return "", err
 	}
-
-	// Detect content type
-	contentType := http.DetectContentType(buffer)
-	if !a.isAllowedType(contentType) {
-		return "", fmt.Errorf("invalid file type: %s", contentType)
-	}
-
-	// Create temp directory
-	tempDir := "/tmp/transcription_uploads"
-	if err := os.MkdirAll(tempDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create temp directory: %w", err)
-	}
-
-	// Generate unique filename
-	ext := filepath.Ext(file.Filename)
-	if ext == "" {
-		ext = ".mp3" // Default extension
-	}
-	filename := fmt.Sprintf("upload_%d%s", os.Getpid(), ext)
-	outputPath := filepath.Join(tempDir, filename)
-
-	// Create destination file
-	dst, err := os.Create(outputPath)
+	dst, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
-		return "", fmt.Errorf("failed to create destination file: %w", err)
+		return "", fmt.Errorf("save upload: %w", err)
 	}
-	defer dst.Close()
-
-	// Copy file content
-	if _, err := io.Copy(dst, src); err != nil {
-		return "", fmt.Errorf("failed to save uploaded file: %w", err)
+	_, err = io.Copy(dst, src)
+	if closeErr := dst.Close(); err == nil {
+		err = closeErr
 	}
-
-	return outputPath, nil
+	if err != nil {
+		os.Remove(path)
+		return "", fmt.Errorf("save upload: %w", err)
+	}
+	return path, nil
 }
 
-func (a *UploadAdapter) isAllowedType(contentType string) bool {
-	for _, allowed := range a.AllowedTypes {
-		if strings.HasPrefix(contentType, strings.Split(allowed, "/")[0]) {
-			return true
-		}
+// RandomID returns 32 random hex characters.
+func RandomID() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// newTempPath returns an unused path, so two jobs can never share a file.
+func newTempPath(prefix, ext string) (string, error) {
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		return "", fmt.Errorf("create temp folder: %w", err)
 	}
-	return false
+	return filepath.Join(tempDir, prefix+"_"+RandomID()+ext), nil
 }

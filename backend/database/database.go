@@ -20,7 +20,7 @@ func Connect() error {
 
 	var err error
 	DB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Info),
+		Logger: logger.Default.LogMode(logger.Warn),
 	})
 	if err != nil {
 		return err
@@ -31,7 +31,6 @@ func Connect() error {
 		&models.User{},
 		&models.Job{},
 		&models.Transcript{},
-		&models.UsageLimit{},
 	)
 	if err != nil {
 		return err
@@ -40,4 +39,3 @@ func Connect() error {
 	log.Println("Database connected and migrated successfully")
 	return nil
 }
-// Refactored query execution for faster job updates

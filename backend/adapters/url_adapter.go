@@ -1,89 +1,249 @@
 package adapters
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"transcription-hub/apperr"
+	"transcription-hub/models"
 )
 
-type URLAdapter struct{}
+const (
+	infoTimeout     = 90 * time.Second
+	downloadTimeout = 10 * time.Minute
+	captionTimeout  = 30 * time.Second
+	maxCaptionBytes = 20 << 20
+)
+
+type URLAdapter struct {
+	client *http.Client
+}
 
 func NewURLAdapter() *URLAdapter {
-	return &URLAdapter{}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if proxy, err := url.Parse(os.Getenv("PROXY_URL")); err == nil && proxy.Host != "" {
+		transport.Proxy = http.ProxyURL(proxy)
+	}
+	return &URLAdapter{client: &http.Client{Timeout: captionTimeout, Transport: transport}}
 }
 
-func (a *URLAdapter) Download(url string) (string, error) {
-	// Create temp directory for downloads
-	tempDir := "/tmp/transcription_uploads"
-	if err := os.MkdirAll(tempDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create temp directory: %w", err)
-	}
+type captionFile struct {
+	Ext string `json:"ext"`
+	URL string `json:"url"`
+}
 
-	// Generate unique filename
-	filename := fmt.Sprintf("audio_%d.mp3", os.Getpid())
-	outputPath := filepath.Join(tempDir, filename)
+// VideoInfo is the part of yt-dlp's description of a video that we use.
+type VideoInfo struct {
+	Title             string                   `json:"title"`
+	Duration          float64                  `json:"duration"`
+	Language          string                   `json:"language"`
+	IsLive            bool                     `json:"is_live"`
+	Subtitles         map[string][]captionFile `json:"subtitles"`
+	AutomaticCaptions map[string][]captionFile `json:"automatic_captions"`
+}
 
-	// Use yt-dlp to download audio
-	cmd := exec.Command("yt-dlp", 
-		"-x",                          // Extract audio
-		"--audio-format", "mp3",       // Convert to MP3
-		"--audio-quality", "0",        // Best quality
-		"-o", outputPath,              // Output file
-		url,
-	)
+// Info looks a video up without downloading it.
+func (a *URLAdapter) Info(ctx context.Context, link Link) (*VideoInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, infoTimeout)
+	defer cancel()
 
-	output, err := cmd.CombinedOutput()
+	out, err := runYtDlp(ctx, "--dump-single-json", "--skip-download", "--", link.URL)
 	if err != nil {
-		return "", fmt.Errorf("yt-dlp failed: %w, output: %s", err, string(output))
+		return nil, err
 	}
-
-	// yt-dlp might add extension, check if file exists
-	if _, err := os.Stat(outputPath); os.IsNotExist(err) {
-		// Try with .mp3 extension added by yt-dlp
-		outputPath = outputPath + ".mp3"
-		if _, err := os.Stat(outputPath); os.IsNotExist(err) {
-			return "", fmt.Errorf("downloaded file not found at %s", outputPath)
-		}
+	var info VideoInfo
+	if err := json.Unmarshal(out, &info); err != nil {
+		return nil, fmt.Errorf("read yt-dlp output: %w", err)
 	}
-
-	return outputPath, nil
+	if info.IsLive {
+		return nil, apperr.New("This video is live now. Please try again after the stream ends.")
+	}
+	return &info, nil
 }
 
-func (a *URLAdapter) ValidatePlatform(url, toolSlug string) error {
-	domain := extractDomain(url)
-	
-	switch toolSlug {
-	case "instagram-reel", "instagram-reel-to-text", "transcribe-instagram-video", "instagram-audio-download":
-		if !strings.Contains(domain, "instagram.com") {
-			return fmt.Errorf("invalid platform for instagram tool: expected instagram.com, got %s", domain)
-		}
-	case "transcribe-youtube-video":
-		if !strings.Contains(domain, "youtube.com") && !strings.Contains(domain, "youtu.be") {
-			return fmt.Errorf("invalid platform for youtube tool: expected youtube.com or youtu.be, got %s", domain)
-		}
-	case "whatsapp-voice", "whatsapp-voice-to-text":
-		// WhatsApp doesn't have public URLs, this might be for forwarded files
-		// Allow any URL for flexibility
-	case "voice-memo", "voice-memo-transcribe":
-		// Allow any URL for voice memos
-	case "record-lecture":
-		// Allow any URL for lecture recordings
-	default:
-		// Allow any URL for custom tools
+// Captions returns the video's own captions, or no segments when it has none.
+func (a *URLAdapter) Captions(ctx context.Context, info *VideoInfo) (models.Segments, string, error) {
+	fileURL, language := pickCaptions(info)
+	if fileURL == "" {
+		return nil, "", nil
 	}
-	
-	return nil
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("get captions: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("get captions: status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCaptionBytes))
+	if err != nil {
+		return nil, "", fmt.Errorf("get captions: %w", err)
+	}
+	segments, err := parseCaptions(data)
+	return segments, language, err
 }
 
-func extractDomain(url string) string {
-	parts := strings.Split(url, "://")
-	if len(parts) < 2 {
-		return url
+// Download saves the video's sound and returns the file path.
+func (a *URLAdapter) Download(ctx context.Context, link Link) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
+	defer cancel()
+
+	base, err := newTempPath("link", "")
+	if err != nil {
+		return "", err
 	}
-	domain := parts[1]
-	domain = strings.Split(domain, "/")[0]
-	return domain
+	_, err = runYtDlp(ctx, "-f", "bestaudio/best", "--max-filesize", "500M", "-o", base+".%(ext)s", "--", link.URL)
+	files, _ := filepath.Glob(base + ".*")
+	if err != nil || len(files) != 1 {
+		for _, f := range files {
+			os.Remove(f)
+		}
+		if err == nil {
+			err = fmt.Errorf("yt-dlp left %d files", len(files))
+		}
+		return "", err
+	}
+	return files[0], nil
 }
-// Validated protocol schemas for url adapter
+
+// pickCaptions prefers captions written by a person in the video's own language,
+// then automatic captions in that language, then any written captions. Automatic
+// translations are never used.
+func pickCaptions(info *VideoInfo) (fileURL, language string) {
+	base := func(code string) string { return strings.SplitN(code, "-", 2)[0] }
+	find := func(tracks map[string][]captionFile, match func(code string) bool) (string, string) {
+		best := ""
+		for code := range tracks {
+			if code != "live_chat" && match(code) && jsonCaptions(tracks[code]) != "" && (best == "" || code < best) {
+				best = code
+			}
+		}
+		if best == "" {
+			return "", ""
+		}
+		return jsonCaptions(tracks[best]), base(best)
+	}
+
+	spoken := info.Language
+	for code := range info.AutomaticCaptions {
+		if spoken == "" && strings.HasSuffix(code, "-orig") {
+			spoken = code
+		}
+	}
+	if spoken != "" {
+		if u, l := find(info.Subtitles, func(c string) bool { return base(c) == base(spoken) }); u != "" {
+			return u, l
+		}
+	}
+	if u, l := find(info.AutomaticCaptions, func(c string) bool { return strings.HasSuffix(c, "-orig") }); u != "" {
+		return u, l
+	}
+	if spoken != "" {
+		if u, l := find(info.AutomaticCaptions, func(c string) bool { return c == spoken || c == base(spoken) }); u != "" {
+			return u, l
+		}
+	}
+	if u, l := find(info.Subtitles, func(c string) bool { return base(c) == "en" }); u != "" {
+		return u, l
+	}
+	return find(info.Subtitles, func(string) bool { return true })
+}
+
+func jsonCaptions(files []captionFile) string {
+	for _, f := range files {
+		if f.Ext == "json3" {
+			return f.URL
+		}
+	}
+	return ""
+}
+
+func parseCaptions(data []byte) (models.Segments, error) {
+	var doc struct {
+		Events []struct {
+			Start    float64 `json:"tStartMs"`
+			Duration float64 `json:"dDurationMs"`
+			Segs     []struct {
+				Text string `json:"utf8"`
+			} `json:"segs"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("read captions: %w", err)
+	}
+
+	var segments models.Segments
+	for _, e := range doc.Events {
+		var text strings.Builder
+		for _, s := range e.Segs {
+			text.WriteString(s.Text)
+		}
+		line := strings.Join(strings.Fields(text.String()), " ")
+		if line == "" {
+			continue
+		}
+		start := e.Start / 1000
+		// Automatic captions stay on screen while the next line plays.
+		if n := len(segments); n > 0 && segments[n-1].End > start {
+			segments[n-1].End = start
+		}
+		segments = append(segments, models.Segment{Start: start, End: (e.Start + e.Duration) / 1000, Text: line})
+	}
+	return segments, nil
+}
+
+func runYtDlp(ctx context.Context, args ...string) ([]byte, error) {
+	common := []string{"--ignore-config", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "20"}
+	if proxy := os.Getenv("PROXY_URL"); proxy != "" {
+		common = append(common, "--proxy", proxy)
+	}
+	if cookies := os.Getenv("YTDLP_COOKIES_FILE"); cookies != "" {
+		common = append(common, "--cookies", cookies)
+	}
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "yt-dlp", append(common, args...)...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, linkError(ctx, fmt.Errorf("yt-dlp: %w: %s", err, strings.TrimSpace(stderr.String())))
+	}
+	return stdout.Bytes(), nil
+}
+
+func linkError(ctx context.Context, err error) error {
+	text := strings.ToLower(err.Error())
+	has := func(parts ...string) bool {
+		for _, p := range parts {
+			if strings.Contains(text, p) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case ctx.Err() != nil:
+		return apperr.Wrap("This video took too long to load. Please try again.", err)
+	case has("not a bot", "too many requests", "http error 429"):
+		return apperr.Wrap("The video site is limiting us right now. Please try again in a few minutes.", err)
+	case has("private", "login", "log in", "sign in", "empty media response", "members-only"):
+		return apperr.Wrap("This video is private or needs a login. Only public videos work.", err)
+	case has("unavailable", "not available", "removed", "http error 404"):
+		return apperr.Wrap("This video isn't available. Please check the link.", err)
+	}
+	return apperr.Wrap("We couldn't open this link. Please check that the video is public.", err)
+}
