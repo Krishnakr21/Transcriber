@@ -1,9 +1,12 @@
 import { SITE_NAME } from '../lib/site';
 import type { Segment, Transcript } from '../lib/api';
+import { linesToText } from '../lib/library';
 
 export interface ExportData {
   title: string;
   transcript: Transcript;
+  times: boolean;
+  headings: { summary: string; text: string; translation: string };
 }
 
 export function formatTime(seconds: number): string {
@@ -34,54 +37,50 @@ export function toVTT(segments: Segment[]): string {
     .join('\n')}`;
 }
 
-function timedLines({ segments, text }: Transcript): string {
-  return segments?.length ? segments.map((s) => `[${formatTime(s.start)}] ${spoken(s)}`).join('\n') : text;
+/** The transcript as text, with times when it has them and the visitor wants them. */
+export function plainText({ segments, text }: Transcript, times: boolean): string {
+  if (!segments?.length) return text;
+  return times ? segments.map((s) => `[${formatTime(s.start)}] ${spoken(s)}`).join('\n') : linesToText(segments);
 }
 
-export function exportToTXT({ title, transcript }: ExportData) {
-  const summary = transcript.summary ? `SUMMARY\n${transcript.summary}\n\n` : '';
-  const translation = transcript.translated_text ? `\n\nTRANSLATION\n${transcript.translated_text}` : '';
-  download(`${title}\n\n${summary}TRANSCRIPT\n${timedLines(transcript)}${translation}\n`, 'text/plain', title, 'txt');
+function sections({ transcript, times, headings }: ExportData): [string, string][] {
+  const all: [string, string | undefined][] = [
+    [headings.summary, transcript.summary],
+    [headings.text, plainText(transcript, times)],
+    [headings.translation, transcript.translated_text],
+  ];
+  return all.filter((s): s is [string, string] => Boolean(s[1]));
 }
 
-export function exportToSRT({ title, transcript }: ExportData) {
-  download(toSRT(transcript.segments ?? []), 'application/x-subrip', title, 'srt');
-}
+export const asTXT = (data: ExportData) => `${data.title}\n\n${sections(data).map(([name, text]) => `${name.toUpperCase()}\n${text}`).join('\n\n')}\n`;
 
-export function exportToVTT({ title, transcript }: ExportData) {
-  download(toVTT(transcript.segments ?? []), 'text/vtt', title, 'vtt');
-}
+const asMarkdown = (data: ExportData) =>
+  `# ${data.title}\n\n${sections(data).map(([name, text]) => `## ${name}\n\n${text.replace(/\n/g, '  \n')}`).join('\n\n')}\n`;
 
-export function exportToMarkdown({ title, transcript }: ExportData) {
-  const summary = transcript.summary ? `## Summary\n\n${transcript.summary}\n\n` : '';
-  const translation = transcript.translated_text ? `\n\n## Translation\n\n${transcript.translated_text}` : '';
-  download(`# ${title}\n\n${summary}## Transcript\n\n${timedLines(transcript).replace(/\n/g, '  \n')}${translation}\n`, 'text/markdown', title, 'md');
-}
+export const exporters = {
+  txt: (data: ExportData) => download(asTXT(data), 'text/plain', data.title, 'txt'),
+  srt: (data: ExportData) => download(toSRT(data.transcript.segments ?? []), 'application/x-subrip', data.title, 'srt'),
+  vtt: (data: ExportData) => download(toVTT(data.transcript.segments ?? []), 'text/vtt', data.title, 'vtt'),
+  md: (data: ExportData) => download(asMarkdown(data), 'text/markdown', data.title, 'md'),
+  async docx(data: ExportData) {
+    const { makeDocx } = await import('../lib/docx');
+    download(makeDocx(data.title, sections(data)), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data.title, 'docx');
+  },
+  pdf(data: ExportData) {
+    const win = window.open('', '_blank');
+    if (!win) return;
+    win.document.write(printPage(data));
+    win.document.close();
+    win.focus();
+    win.print();
+  },
+};
 
-// Word opens web pages saved as .doc. Named .docx, the same file is reported as damaged.
-export function exportToWord({ title, transcript }: ExportData) {
-  download('\ufeff' + documentHTML(title, transcript), 'application/msword', title, 'doc');
-}
-
-export function exportToPDF({ title, transcript }: ExportData) {
-  const win = window.open('', '_blank');
-  if (!win) return;
-  win.document.write(documentHTML(title, transcript));
-  win.document.close();
-  win.focus();
-  win.print();
-}
-
-function documentHTML(title: string, transcript: Transcript): string {
-  const section = (heading: string, body?: string) =>
-    body ? `<h2>${heading}</h2><p>${escapeHTML(body).replace(/\n/g, '<br/>')}</p>` : '';
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHTML(title)}</title>
+function printPage(data: ExportData): string {
+  const body = sections(data).map(([name, text]) => `<h2>${escapeHTML(name)}</h2><p dir="auto">${escapeHTML(text).replace(/\n/g, '<br>')}</p>`).join('');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHTML(data.title)}</title>
 <style>body{font-family:Arial,sans-serif;margin:32px;color:#1e293b;line-height:1.6}h1{color:#0f766e;font-size:22px}h2{color:#0f766e;font-size:16px;margin-top:24px}footer{color:#64748b;font-size:12px;margin-top:32px}</style>
-</head><body><h1>${escapeHTML(title)}</h1>
-${section('Summary', transcript.summary)}
-${section('Transcript', timedLines(transcript))}
-${section('Translation', transcript.translated_text)}
-<footer>Made with ${escapeHTML(SITE_NAME)}</footer></body></html>`;
+</head><body><h1 dir="auto">${escapeHTML(data.title)}</h1>${body}<footer>${escapeHTML(SITE_NAME)}</footer></body></html>`;
 }
 
 export function copyToClipboard(text: string): Promise<boolean> {
@@ -91,11 +90,16 @@ export function copyToClipboard(text: string): Promise<boolean> {
   );
 }
 
-function download(content: string, type: string, title: string, extension: string) {
-  const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8` }));
+export function download(content: BlobPart, type: string, title: string, extension: string) {
+  const text = typeof content === 'string';
+  saveBlob(new Blob([content], { type: text ? `${type};charset=utf-8` : type }), `${fileName(title)}.${extension}`);
+}
+
+export function saveBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `${fileName(title)}.${extension}`;
+  link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

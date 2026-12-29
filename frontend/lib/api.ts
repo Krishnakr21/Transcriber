@@ -1,4 +1,4 @@
-const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '');
+export const API_BASE = `${(process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '')}/api`;
 
 export interface Segment {
   start: number;
@@ -12,7 +12,6 @@ export interface Transcript {
   segments: Segment[] | null;
   source: string;
   language?: string;
-  diarized_text?: string;
   translated_text?: string;
   translated_lang?: string;
   summary?: string;
@@ -24,23 +23,30 @@ export interface Job {
   title?: string;
   error_message?: string;
   transcript?: Transcript;
+  audio_ready?: boolean;
+  partial_minutes?: number;
 }
 
 export interface JobOptions {
-  diarize: boolean;
-  summarize: boolean;
-  translate_to: string;
+  diarize?: boolean;
+  summarize?: boolean;
+  translate_to?: string;
+  language?: string;
+  audio?: boolean;
 }
+
+/** An error whose text is one of our own keys in ui.errors. */
+export class AppError extends Error {}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/api${path}`, init);
+    res = await fetch(API_BASE + path, init);
   } catch {
-    throw new Error("We can't reach the server. Please check your internet and try again.");
+    throw new AppError('offline');
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw new Error(data?.error || 'Something went wrong. Please try again.');
+  if (!res.ok || !data) throw new Error(data?.error || 'generic');
   return data as T;
 }
 
@@ -58,7 +64,32 @@ export function createUploadJob(file: File, toolSlug: string, options: JobOption
   return request<Job>('/jobs/upload', { method: 'POST', body: form });
 }
 
-export const getJob = (id: string) => request<Job>(`/jobs/${id}`);
+export const getJob = (id: string) => request<Job>(`/jobs/${encodeURIComponent(id)}`);
 
-export const runAI = (text: string, transformType: string, targetLang?: string) =>
-  postJSON<{ result: string }>('/ai/transform', { text, transform_type: transformType, target_lang: targetLang });
+export const audioURL = (id: string, save = false) => `${API_BASE}/jobs/${id}/audio${save ? '?download=1' : ''}`;
+
+export const runAI = (text: string, type: string, extra: { target_lang?: string; instruction?: string } = {}) =>
+  postJSON<{ result: string }>('/ai/transform', { text, transform_type: type, ...extra });
+
+const POLL_MS = 1500;
+const GIVE_UP_AFTER_MS = 35 * 60 * 1000;
+
+/** Waits for the job, and forgives a few failed checks in a row (weak mobile internet). */
+export async function waitForJob(id: string, onUpdate: (job: Job) => void, signal: AbortSignal): Promise<Job> {
+  const started = Date.now();
+  let failures = 0;
+  while (!signal.aborted) {
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    try {
+      const job = await getJob(id);
+      failures = 0;
+      if (job.status === 'failed') throw Object.assign(new Error(job.error_message || 'generic'), { final: true });
+      if (job.status === 'completed') return job;
+      onUpdate(job);
+    } catch (err) {
+      if ((err as { final?: boolean }).final || ++failures >= 8) throw err;
+    }
+    if (Date.now() - started > GIVE_UP_AFTER_MS) throw new AppError('tooLong');
+  }
+  throw new Error('Cancelled');
+}

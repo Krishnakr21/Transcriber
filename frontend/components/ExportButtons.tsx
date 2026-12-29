@@ -1,33 +1,32 @@
 'use client';
 
-import React from 'react';
-import { Transcript } from '../lib/api';
-import { exportToMarkdown, exportToPDF, exportToSRT, exportToTXT, exportToVTT, exportToWord } from './exportUtils';
+import type { Transcript } from '../lib/api';
+import { exporters } from './exportUtils';
+import { useI18n } from './I18n';
 
-export default function ExportButtons({ title, transcript }: { title: string; transcript: Transcript }) {
-  const timed = Boolean(transcript.segments?.length);
-  const formats = [
-    { label: 'TXT', run: exportToTXT, show: true },
-    { label: 'Word', run: exportToWord, show: true },
-    { label: 'PDF', run: exportToPDF, show: true },
-    { label: 'SRT subtitles', run: exportToSRT, show: timed },
-    { label: 'VTT subtitles', run: exportToVTT, show: timed },
-    { label: 'Markdown', run: exportToMarkdown, show: true },
+export const SMALL_BUTTON =
+  'px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium border border-slate-700 disabled:opacity-50';
+
+export default function ExportButtons({ title, transcript, times }: { title: string; transcript: Transcript; times: boolean }) {
+  const { ui, fill } = useI18n();
+  const formats: [keyof typeof exporters, string][] = [
+    ['txt', 'TXT'],
+    ['docx', ui.result.word],
+    ['pdf', ui.result.fullPdf],
+    ['md', 'Markdown'],
   ];
+  if (transcript.segments?.length) {
+    formats.splice(3, 0, ['srt', fill(ui.result.subtitles, { type: 'SRT' })], ['vtt', fill(ui.result.subtitles, { type: 'VTT' })]);
+  }
+  const headings = { summary: ui.ai.actions.summary, text: ui.viewer.title, translation: ui.ai.translate };
   return (
-    <div className="flex items-center gap-2 flex-wrap mb-5">
-      <span className="text-xs text-slate-400">Download:</span>
-      {formats
-        .filter((f) => f.show)
-        .map((f) => (
-          <button
-            key={f.label}
-            onClick={() => f.run({ title, transcript })}
-            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium border border-slate-700"
-          >
-            {f.label}
-          </button>
-        ))}
+    <div className="flex items-center gap-2 flex-wrap">
+      <span className="text-xs text-slate-400">{ui.result.download}:</span>
+      {formats.map(([format, label]) => (
+        <button key={format} type="button" onClick={() => exporters[format]({ title, transcript, times, headings })} className={SMALL_BUTTON}>
+          {label}
+        </button>
+      ))}
     </div>
   );
 }

@@ -1,97 +1,61 @@
 'use client';
 
-import React, { useState } from 'react';
 import Link from 'next/link';
-import { TOOLS, CATEGORIES } from './tools-config';
-import HistoryDrawer from './HistoryDrawer';
+import { usePathname } from 'next/navigation';
+import { type Locale, LOCALES, localePath } from '../lib/i18n/locales';
 import { SITE_NAME } from '../lib/site';
+import { useI18n } from './I18n';
 
-export default function Navigation() {
-  const [isToolsOpen, setIsToolsOpen] = useState(false);
-  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+/** `languages` lists the languages of pages that don't exist in all of them. */
+export default function Navigation({ languages }: { languages: Record<string, Locale[]> }) {
+  const { ui, locale, path } = useI18n();
+  const pathname = usePathname();
+  const page = locale === 'en' ? pathname : pathname.slice(locale.length + 1) || '/';
+  const available = Object.entries(languages).find(([prefix]) => page === prefix || page.startsWith(`${prefix}/`))?.[1];
+  const link = 'text-xs font-semibold text-slate-300 hover:text-emerald-400 py-2';
 
   return (
-    <>
-      <header className="sticky top-0 z-40 w-full glass-panel border-b border-emerald-500/15">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          {/* Logo */}
-          <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-500 via-teal-500 to-cyan-500 p-0.5 shadow-lg shadow-emerald-500/20 group-hover:scale-105 transition">
-              <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center font-bold text-emerald-400 text-base">
-                🎙️
-              </div>
-            </div>
-            <span className="font-extrabold text-lg text-slate-100 tracking-tight">
-              {SITE_NAME}
+    <header className="sticky top-0 z-40 w-full glass-panel border-b border-emerald-500/15">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <Link href={path('/')} className="flex items-center gap-2.5 min-w-0">
+          <span aria-hidden className="shrink-0 w-9 h-9 rounded-xl bg-slate-950 border border-emerald-500/50 flex items-center justify-center">
+            🎙️
+          </span>
+          <span className="font-extrabold text-lg text-slate-100 tracking-tight truncate">{SITE_NAME}</span>
+        </Link>
+        <nav className="flex items-center gap-4 sm:gap-6">
+          <Link href={path('/tools')} className={link}>
+            {ui.nav.tools}
+          </Link>
+          <Link href={path('/library')} className={link}>
+            <span className="hidden sm:inline">{ui.nav.library}</span>
+            <span className="sm:hidden" aria-label={ui.nav.library}>
+              📚
             </span>
           </Link>
-
-          {/* Navigation Links */}
-          <nav className="hidden md:flex items-center gap-6">
-            <Link href="/" className="text-xs font-semibold text-slate-300 hover:text-emerald-400 transition">
-              Home
+          {locale === 'en' && (
+            <Link href="/guides" className={`${link} hidden sm:inline`}>
+              {ui.nav.guides}
             </Link>
-
-            {/* Tools Dropdown */}
-            <div className="relative" onMouseEnter={() => setIsToolsOpen(true)} onMouseLeave={() => setIsToolsOpen(false)}>
-              <button className="text-xs font-semibold text-slate-300 hover:text-emerald-400 transition flex items-center gap-1 py-2">
-                <span>All tools</span>
-                <span className="text-[10px]">▼</span>
-              </button>
-
-              {isToolsOpen && (
-                <div className="absolute top-full left-0 w-[540px] glass-panel rounded-2xl p-5 border border-emerald-500/20 shadow-2xl shadow-slate-950 grid grid-cols-2 gap-4">
-                  {CATEGORIES.map((cat) => {
-                    const catTools = TOOLS.filter((t) => t.category === cat).slice(0, 3);
-                    return (
-                      <div key={cat} className="space-y-1">
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 mb-1">{cat}</div>
-                        {catTools.map((tool) => (
-                          <Link
-                            key={tool.slug}
-                            href={`/tools/${tool.slug}`}
-                            className="block p-1.5 rounded-lg hover:bg-slate-800/60 transition group"
-                          >
-                            <div className="text-xs font-semibold text-slate-200 group-hover:text-emerald-300 flex items-center gap-1.5">
-                              <span>{tool.icon}</span>
-                              <span>{tool.name}</span>
-                            </div>
-                          </Link>
-                        ))}
-                      </div>
-                    );
-                  })}
-                  <div className="col-span-2 pt-2 border-t border-slate-800 text-center">
-                    <Link href="/tools" className="text-xs font-bold text-teal-400 hover:underline">
-                      See all {TOOLS.length} tools →
-                    </Link>
-                  </div>
-                </div>
-              )}
-            </div>
-          </nav>
-
-          {/* Right Action Buttons */}
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setIsHistoryOpen(true)}
-              className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-300 border border-slate-800 flex items-center gap-1.5 transition"
-            >
-              <span>📜</span>
-              <span>History</span>
-            </button>
-
-            <Link
-              href="/tools"
-              className="md:hidden px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs"
-            >
-              Tools
-            </Link>
-          </div>
-        </div>
-      </header>
-
-      {isHistoryOpen && <HistoryDrawer onClose={() => setIsHistoryOpen(false)} />}
-    </>
+          )}
+          <select
+            aria-label={ui.nav.language}
+            value={locale}
+            onChange={(e) => {
+              const next = e.target.value as Locale;
+              // Pages in another language have their own layout, so this is a normal page load.
+              window.location.href = localePath(next, !available || available.includes(next) ? page : '/');
+            }}
+            className="glass-input rounded-lg px-1.5 py-1.5 text-xs max-w-24 sm:max-w-none"
+          >
+            {(Object.keys(LOCALES) as Locale[]).map((code) => (
+              <option key={code} value={code} className="bg-slate-900">
+                {LOCALES[code].name}
+              </option>
+            ))}
+          </select>
+        </nav>
+      </div>
+    </header>
   );
 }

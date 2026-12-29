@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 
 interface MediaPlayerProps {
-  file?: File;
+  file?: Blob & { name?: string };
   link?: string;
   seek?: { time: number };
 }
@@ -46,8 +46,8 @@ export default function MediaPlayer({ file, link, seek }: MediaPlayerProps) {
   }
   if (!file || !src) return null;
 
-  if (file.type.startsWith('video/') && !file.name.startsWith('recording.')) {
+  if (file.type.startsWith('video/') && !file.name?.startsWith('recording.')) {
     return <video ref={mediaRef} src={src} controls className="w-full max-w-2xl mx-auto rounded-2xl border border-slate-800 mb-6" />;
   }
-  return <audio ref={mediaRef as React.RefObject<HTMLAudioElement | null>} src={src} controls className="w-full mb-6" />;
+  return <audio ref={mediaRef as RefObject<HTMLAudioElement | null>} src={src} controls className="w-full mb-6" />;
 }
