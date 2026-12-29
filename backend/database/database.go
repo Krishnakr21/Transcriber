@@ -12,6 +12,9 @@ import (
 
 var DB *gorm.DB
 
+// migrationLock is any fixed number, the same in every copy of the app.
+const migrationLock = 48213907
+
 func Connect() error {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -26,12 +29,19 @@ func Connect() error {
 		return err
 	}
 
-	// Auto-migrate the schema
-	err = DB.AutoMigrate(
-		&models.User{},
-		&models.Job{},
-		&models.Transcript{},
-	)
+	// The API and the worker start together and both do this. The lock makes
+	// them take turns: without it, one of them crashes on an empty database
+	// because the other is creating the same table.
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", migrationLock).Error; err != nil {
+			return err
+		}
+		return tx.AutoMigrate(
+			&models.User{},
+			&models.Job{},
+			&models.Transcript{},
+		)
+	})
 	if err != nil {
 		return err
 	}
