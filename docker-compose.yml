@@ -110,6 +110,11 @@ services:
     depends_on:
       - backend
 
+# YouTube often limits shared IPv4 addresses, so the worker also gets IPv6.
+networks:
+  default:
+    enable_ipv6: true
+
 volumes:
   postgres_data:
   redis_data:

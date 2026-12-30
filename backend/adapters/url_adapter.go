@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"transcription-hub/apperr"
@@ -33,9 +35,29 @@ func NewURLAdapter() *URLAdapter {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if proxy, err := url.Parse(os.Getenv("PROXY_URL")); err == nil && proxy.Host != "" {
 		transport.Proxy = http.ProxyURL(proxy)
+	} else if hasIPv6() {
+		// Captions come from YouTube too. Sites without IPv6 still use IPv4.
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+			if conn, err := dialer.DialContext(ctx, "tcp6", addr); err == nil {
+				return conn, nil
+			}
+			return dialer.DialContext(ctx, "tcp4", addr)
+		}
 	}
 	return &URLAdapter{client: &http.Client{Timeout: captionTimeout, Transport: transport}}
 }
+
+// hasIPv6 tells whether YouTube can be reached over IPv6. Many homes and servers share
+// one IPv4 address, and YouTube then limits all of them together, so IPv6 works better.
+var hasIPv6 = sync.OnceValue(func() bool {
+	conn, err := net.DialTimeout("tcp6", "www.youtube.com:443", 5*time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+})
 
 type captionFile struct {
 	Ext string `json:"ext"`
@@ -57,7 +79,7 @@ func (a *URLAdapter) Info(ctx context.Context, link Link) (*VideoInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, infoTimeout)
 	defer cancel()
 
-	out, err := runYtDlp(ctx, "--dump-single-json", "--skip-download", "--", link.URL)
+	out, err := runYtDlp(ctx, link, "--dump-single-json", "--skip-download")
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +134,7 @@ func (a *URLAdapter) Download(ctx context.Context, link Link, best bool) (string
 	if best {
 		format = "ba/b"
 	}
-	_, err = runYtDlp(ctx, "-f", format, "--max-filesize", "500M", "-o", base+".%(ext)s", "--", link.URL)
+	_, err = runYtDlp(ctx, link, "-f", format, "--max-filesize", "500M", "-o", base+".%(ext)s")
 	files, _ := filepath.Glob(base + ".*")
 	if err != nil || len(files) != 1 {
 		for _, f := range files {
@@ -212,17 +234,21 @@ func parseCaptions(data []byte) (models.Segments, error) {
 	return segments, nil
 }
 
-func runYtDlp(ctx context.Context, args ...string) ([]byte, error) {
+func runYtDlp(ctx context.Context, link Link, args ...string) ([]byte, error) {
 	common := []string{"--ignore-config", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "20"}
 	if proxy := os.Getenv("PROXY_URL"); proxy != "" {
 		common = append(common, "--proxy", proxy)
+	} else if link.Platform == PlatformYouTube && hasIPv6() {
+		common = append(common, "-6")
 	}
 	if cookies := os.Getenv("YTDLP_COOKIES_FILE"); cookies != "" {
 		common = append(common, "--cookies", cookies)
 	}
 
+	common = append(append(common, args...), "--", link.URL)
+
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "yt-dlp", append(common, args...)...)
+	cmd := exec.CommandContext(ctx, "yt-dlp", common...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		return nil, linkError(ctx, fmt.Errorf("yt-dlp: %w: %s", err, strings.TrimSpace(stderr.String())))
